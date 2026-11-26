@@ -211,11 +211,8 @@ GET /api/v1/devices/env-01/history?metric=temperature&points=200
 
 ```text
 项目根/
-├── document/                         # 需求、接口与联调文档
-│   ├── Requirements_Specification_V0.2.md
+├── document/                         # 接口与变更文档
 │   ├── API_Reference_V0.1.md
-│   ├── Member_1_2_3_Action_Items_V0.1.md
-│   ├── Known_Issues_V0.1.md
 │   └── Code_Changes_V0.1.md
 ├── src/backend/
 │   ├── main.py                       # FastAPI 入口、路由与统一异常处理
@@ -234,13 +231,8 @@ GET /api/v1/devices/env-01/history?metric=temperature&points=200
 
 | 文档 | 用途 |
 |------|------|
-| [需求规格说明书](document/Requirements_Specification_V0.2.md) | 功能、非功能需求及验收基线；文件名保留 V0.2，文档内部为 v0.3 |
 | [前端接口文档](document/API_Reference_V0.1.md) | 五个查询接口的字段、参数、示例及前端接入注意事项 |
-| [成员 1、2、3 补充事项](document/Member_1_2_3_Action_Items_V0.1.md) | 节点协议、心跳、异常处理和联调任务清单 |
-| [待修正问题清单](document/Known_Issues_V0.1.md) | 已知问题、影响、负责人和修复状态 |
 | [代码变更记录](document/Code_Changes_V0.1.md) | 风扇相关脚手架移除范围及当前实现边界 |
-
-> 需求文档中风扇、规则表和控制记录的部分描述尚未同步回退；这些功能以代码变更记录和当前源码为准。
 
 ## 联调排查
 

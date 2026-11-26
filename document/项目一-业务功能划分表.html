@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html data-page-node-id="Rlkq2fBK8Oay2IqnCIWKmQ" lang="zh-CN"><head data-page-node-id="XrRk7QJIhOqjsW7vrIpCa6">
+<meta data-page-node-id="7BHo4a1l5ko0yv88rYBMnh" charset="UTF-8">
+<meta data-page-node-id="rZJH4zvk6X7G8VkV1TX20r" name="viewport" content="width=device-width, initial-scale=1.0">
+<title data-page-node-id="Lc8DTDjOAaZSeYF2fCk7Jx" data-pnid-children="h01SXzRonvTG0gLdWCnyAN">SER-BBM · 业务功能划分表</title>
+<style data-page-node-id="OpGypy7MsLiHyhV5M6G4C0" data-pnid-children="6D5tQH4SXcsAA9MoJ5XOob">
+:root{
+  --bg:#0b0f14; --panel:#12181f;
+  --line:rgba(255,255,255,.08); --line2:rgba(255,255,255,.14);
+  --txt:#e8eef5; --txt2:#9aa8b6; --txt3:#63717f;
+  --accent:#2dd4bf; --accent2:#38bdf8;
+  --warn:#f5a524; --danger:#f4557a; --ok:#3ecf8e;
+  --r:14px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  background:var(--bg);color:var(--txt);font-size:14px;line-height:1.75;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1060px;margin:0 auto;padding:56px 28px 100px}
+code,pre,.mono{font-family:"JetBrains Mono",Consolas,"Courier New",monospace}
+header.top{border-bottom:1px solid var(--line);padding-bottom:30px;margin-bottom:14px}
+.eyebrow{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--accent);font-weight:600;margin-bottom:14px}
+h1{font-size:31px;font-weight:600;letter-spacing:-.01em;line-height:1.3}
+.sub{color:var(--txt2);margin-top:12px;font-size:14px;max-width:78ch}
+.meta{display:flex;gap:10px;flex-wrap:wrap;margin-top:22px}
+.tag{font-size:12px;padding:4px 11px;border-radius:99px;border:1px solid var(--line2);color:var(--txt2);background:rgba(255,255,255,.02)}
+.tag.on{border-color:rgba(45,212,191,.4);color:var(--accent);background:rgba(45,212,191,.08)}
+h2{font-size:20px;font-weight:600;margin:54px 0 8px;padding-top:26px;border-top:1px solid var(--line);letter-spacing:-.01em}
+h2 .idx{color:var(--txt3);font-weight:500;margin-right:12px;font-size:15px}
+h3{font-size:15px;font-weight:600;margin:30px 0 10px;color:var(--accent)}
+h4{font-size:14px;font-weight:600;margin:22px 0 8px;color:var(--txt)}
+p{margin:12px 0;color:var(--txt2)}
+p strong,li strong,td strong{color:var(--txt);font-weight:600}
+.lead{color:var(--txt);font-size:15px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:20px 22px;margin:18px 0}
+.card.warn{border-left:3px solid var(--warn)}
+.card.bad{border-left:3px solid var(--danger)}
+.card.good{border-left:3px solid var(--ok)}
+.card h4{margin-top:0}
+.card p:last-child,.card ul:last-child,.card .tw:last-child{margin-bottom:0}
+code.i{background:rgba(255,255,255,.06);padding:2px 6px;border-radius:5px;font-size:12.5px;color:#a5e8c8}
+.tw{overflow-x:auto;margin:16px 0}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{text-align:left;padding:9px 11px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--txt3);font-weight:500;font-size:11.5px;letter-spacing:.03em;text-transform:uppercase;background:rgba(255,255,255,.02);white-space:nowrap}
+td{color:var(--txt2)}
+td:first-child{color:var(--txt);font-weight:500;white-space:nowrap}
+tr:last-child td{border-bottom:none}
+ul,ol{margin:12px 0 12px 22px;color:var(--txt2)}
+li{margin:7px 0} li::marker{color:var(--txt3)}
+.check{list-style:none;margin-left:0}
+.check li{display:grid;grid-template-columns:22px 1fr;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px dashed var(--line);font-size:13px}
+.check li:last-child{border-bottom:none}
+.check li::before{content:"";width:15px;height:15px;border:1.5px solid var(--line2);border-radius:4px;margin-top:4px;flex:none}
+.badge{display:inline-block;font-size:10.5px;padding:1px 7px;border-radius:99px;font-weight:500;white-space:nowrap}
+.p0{background:rgba(244,85,122,.14);color:#f47a96}
+.p1{background:rgba(245,165,36,.14);color:#f5b95a}
+.p2{background:rgba(255,255,255,.06);color:var(--txt3)}
+.own{display:inline-block;font-size:11px;padding:1px 8px;border-radius:99px;border:1px solid var(--line2);color:var(--txt);white-space:nowrap}
+.m1{background:rgba(45,212,191,.12);border-color:rgba(45,212,191,.35);color:#7ce8dc}
+.m2{background:rgba(56,189,248,.12);border-color:rgba(56,189,248,.35);color:#8ccdf8}
+.m3{background:rgba(245,165,36,.12);border-color:rgba(245,165,36,.35);color:#f5c47a}
+.m4{background:rgba(167,139,250,.13);border-color:rgba(167,139,250,.35);color:#c4b5fd}
+.m5{background:rgba(62,207,142,.12);border-color:rgba(62,207,142,.35);color:#8ce3b8}
+.hint{font-size:12.5px;color:var(--txt3);margin-top:10px}
+.flow{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;margin:20px 0}
+.flow svg{width:100%;height:auto;display:block}
+.grp td{background:rgba(255,255,255,.025);color:var(--accent);font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;padding:7px 11px}
+.scn{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:18px 0}
+.scn .s{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.scn .s .t{font-size:12px;color:var(--accent);letter-spacing:.06em;margin-bottom:6px}
+.scn .s h5{font-size:13.5px;margin:0 0 8px;color:var(--txt);font-weight:600}
+.scn .s ol{margin:0 0 0 18px;font-size:12.5px}
+.scn .s li{margin:5px 0}
+.scn .s .out{margin-top:10px;padding-top:9px;border-top:1px dashed var(--line);font-size:12.5px;color:var(--ok)}
+</style>
+</head>
+<body data-page-node-id="rvnjBTLwdct57GNyWeeTey">
+<div data-page-node-id="Nz0FsE2rVIyzaNpFCSlyXE" class="wrap">
+
+<header data-page-node-id="H6B8XtHnDqany3K33Il9zb" class="top">
+  <div data-page-node-id="ZmpRBi8DxBqB7eGKtuk5ZX" class="eyebrow">SER-BBM · 业务功能基线 v1</div>
+  <h1 data-page-node-id="f6bv08gReSqbYNTuu2v7xJ">业务功能划分表</h1>
+  <p data-page-node-id="CdyaaPbrYXihySBS19Cghk" class="sub">不是"谁写哪段代码"，而是"系统对外提供哪些能力、每项能力由谁保证能演示"。24 项业务功能、6 个功能域、1 张主责/协作矩阵。一个业务功能可以多人参与，但只能有一个主责人。</p>
+  <div data-page-node-id="VpHDEzGqoC7zqzqv6wlADB" class="meta">
+    <span data-page-node-id="N3sKpRRCVx0MGCZpHLQTUN" class="tag on">24 项业务功能</span>
+    <span data-page-node-id="VLg2NvfVeVpEebWLveSnlE" class="tag">6 个功能域</span>
+    <span data-page-node-id="3V0FbK6Z7MAEryTIi86Gqs" class="tag">主责 + 协作</span>
+    <span data-page-node-id="pm9huWUiTmy18DeGAn3To4" class="tag">4 个端到端场景</span>
+  </div>
+</header>
+
+<h2 data-page-node-id="tujs12piTJfcolmMfcWGOc"><span data-page-node-id="WJtcVhmYTBdEDFhtTH1ztv" class="idx">01</span>业务功能怎么切：按"用户感知到的能力"切</h2>
+
+<p data-page-node-id="0Pxbp4zB2xqQf0IzsZDMcj" class="lead">一个业务功能的判断标准只有一条：<strong data-page-node-id="OrN2B2L0liIIzZQe5aLXB1">如果把它删掉，用户在页面上会少看到什么、少能做一件什么事。</strong></p>
+
+<p data-page-node-id="brZyddbKDOgLl58uTh8xht">"Wi-Fi 重连""数据库建表"都过不了这条——删掉它们，用户看不到任何变化，只会觉得系统坏了。它们是<strong data-page-node-id="9jPX4stGtV3xl605cajzzP">支撑能力</strong>。而"判断床上有没有人""温度超了自动开风扇""能查昨晚离床几次"，删掉任何一条，用户立刻少一个能力，这些才是业务功能。</p>
+
+<div data-page-node-id="z6tyZFM6ps1PwYH4LA4iWn" class="flow">
+<svg data-page-node-id="BUTEeEXRDB8OZKsnAQJ3xD" viewBox="0 0 1000 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="业务闭环四段与主责成员">
+  <defs data-page-node-id="ysxOSDDIucy4QtnXfpRwgj">
+    <marker data-page-node-id="MNHDDzG8qmQGcCD8SHSdj7" id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path data-page-node-id="rCJQUVDOqmtjhCBAiGJCKb" d="M0,0 L10,5 L0,10 z" fill="#2dd4bf"></path>
+    </marker>
+  </defs>
+
+  <rect data-page-node-id="3cqMuk5pJ9PTJ1NqEgXsMk" x="18" y="26" width="212" height="96" rx="10" fill="#12181f" stroke="rgba(45,212,191,.4)"></rect>
+  <text data-page-node-id="DcvTWFIkM4p0ENap7CGqT5" x="124" y="52" text-anchor="middle" fill="#e8eef5" font-size="13.5" font-family="sans-serif">① 感知</text>
+  <text data-page-node-id="KEtpq2WfGezVlCSRQmiCnH" x="124" y="74" text-anchor="middle" fill="#7ce8dc" font-size="11.5" font-family="sans-serif">成员 1 床体 · 成员 2 环境</text>
+  <text data-page-node-id="loSRHNgpsxmZJRVQQwGwDc" x="124" y="96" text-anchor="middle" fill="#63717f" font-size="11" font-family="sans-serif">BF-01～08</text>
+
+  <rect data-page-node-id="RrOaaf97L0ukDciPZCT98H" x="262" y="26" width="212" height="96" rx="10" fill="#12181f" stroke="rgba(255,255,255,.16)"></rect>
+  <text data-page-node-id="8devKNc7QI7g3ROrLbSImN" x="368" y="52" text-anchor="middle" fill="#e8eef5" font-size="13.5" font-family="sans-serif">② 判断</text>
+  <text data-page-node-id="f7K9x6xt3I2we5YcqP3bd1" x="368" y="74" text-anchor="middle" fill="#8ccdf8" font-size="11.5" font-family="sans-serif">成员 1 状态 · 成员 2 适宜度</text>
+  <text data-page-node-id="jMamh9fngeiPuiS9i8K0oE" x="368" y="96" text-anchor="middle" fill="#63717f" font-size="11" font-family="sans-serif">BF-01, 02, 10</text>
+
+  <rect data-page-node-id="rIqwSFwzlBlrYSQgzsLibr" x="506" y="26" width="212" height="96" rx="10" fill="#12181f" stroke="rgba(255,255,255,.16)"></rect>
+  <text data-page-node-id="aZ3x9OsBEtpDkSjOEdrMKO" x="612" y="52" text-anchor="middle" fill="#e8eef5" font-size="13.5" font-family="sans-serif">③ 调节</text>
+  <text data-page-node-id="qEOvxGPBFvbyDredcNXFUl" x="612" y="74" text-anchor="middle" fill="#f5c47a" font-size="11.5" font-family="sans-serif">成员 2</text>
+  <text data-page-node-id="ZZqVpQ1aSpPVVAyjaUg64j" x="612" y="96" text-anchor="middle" fill="#63717f" font-size="11" font-family="sans-serif">BF-11～13</text>
+
+  <rect data-page-node-id="l7K7eJWIICibmOoc5OYIDY" x="750" y="26" width="212" height="96" rx="10" fill="#12181f" stroke="rgba(255,255,255,.16)"></rect>
+  <text data-page-node-id="AtG0xCA6oWOWTNGDNJoKAE" x="856" y="52" text-anchor="middle" fill="#e8eef5" font-size="13.5" font-family="sans-serif">④ 记录与展示</text>
+  <text data-page-node-id="urdaBrLXRNlkYy91EwOEj5" x="856" y="74" text-anchor="middle" fill="#c4b5fd" font-size="11.5" font-family="sans-serif">成员 4 后端 · 成员 5 页面</text>
+  <text data-page-node-id="UjZgJhpvnMriLyBQu6vht0" x="856" y="96" text-anchor="middle" fill="#63717f" font-size="11" font-family="sans-serif">BF-14～18, 23, 24</text>
+
+  <line data-page-node-id="3qXOzSy54tPBuwhWFAL5T7" x1="232" y1="74" x2="256" y2="74" stroke="#2dd4bf" stroke-width="1.6" marker-end="url(#a2)"></line>
+  <line data-page-node-id="mnyARgSqxESP78TLvg7AfT" x1="476" y1="74" x2="500" y2="74" stroke="#2dd4bf" stroke-width="1.6" marker-end="url(#a2)"></line>
+  <line data-page-node-id="kMRmoN83ajJ2ur09RFEXVz" x1="720" y1="74" x2="744" y2="74" stroke="#2dd4bf" stroke-width="1.6" marker-end="url(#a2)"></line>
+
+  <rect data-page-node-id="5yLsVZv7xn0Tf0v7HF0YkF" x="18" y="164" width="944" height="58" rx="10" fill="#12181f" stroke="rgba(245,165,36,.4)" stroke-dasharray="4 4"></rect>
+  <text data-page-node-id="sJ3LBWsmsbhmt7PTjEBBrO" x="490" y="188" text-anchor="middle" fill="#f5c47a" font-size="12.5" font-family="sans-serif">成员 3 · 可信性支撑（横跨四段）：离线提示 / 故障提示 / 断网续传 / 缺失标注</text>
+  <text data-page-node-id="B0yOiF5ycnxUXwZP9EhviH" x="490" y="208" text-anchor="middle" fill="#63717f" font-size="11" font-family="sans-serif">BF-19～22 —— 通信本身不是业务功能，但它决定上面四段"可不可信"</text>
+</svg>
+</div>
+
+<p data-page-node-id="KXO8JYCqfQMz1X7HnGMONR">这个结构顺带回答了一个问题：<strong data-page-node-id="6xLc4cDUJdi0b0wIhnD8vo">五个人不是一人一段。</strong> 前三段是四个人在跑，第四段两个人共管，成员 3 横跨全部。所以业务功能划分必须写"主责 + 协作"两列，只写"这块归你"，横向的功能就会掉在地上。</p>
+
+<h2 data-page-node-id="uuNJfJ2YTGgLFqWkX2LD2h"><span data-page-node-id="gu9NVlYeV3S0lcAj8BHRgg" class="idx">02</span>六个功能域</h2>
+
+<div data-page-node-id="LQ9oEmsvB7956l3Po0pVNh" class="tw">
+<table data-page-node-id="aq8PFZ0qi9MeabcrEEYbEB">
+<thead data-page-node-id="XyoCVhYpOdkdoEAqeM2hit"><tr data-page-node-id="rpznDYxEh5lNFPACvaDHr2"><th data-page-node-id="mrX8gTk4dcMc2HOfbJNSFJ">域</th><th data-page-node-id="STigkJhkuHLGXlDdFJPlq1">回答用户什么问题</th><th data-page-node-id="xJwqKBA5AlrjIfh4tMDANc">功能数</th><th data-page-node-id="wcF3I1xQkMCF28oTbuM7Q2">主责</th></tr></thead>
+<tbody data-page-node-id="cPUdEmRRRkCWGlkA6lICaS">
+<tr data-page-node-id="eBV5fbqyCEMJB7O2yE0z7w"><td data-page-node-id="Wbvz6TeH1xAMWYtdQqf7zb">A · 卧床感知</td><td data-page-node-id="3kwC30fecPH1FPKP1MmmQ7">床上有没有人？在动吗？躺了多久？起夜几次？</td><td data-page-node-id="kb1qzrHehHnyZ5OYyDiFsu">5</td><td data-page-node-id="2xlFeCCgrTiaOLeoYfna5I"><span data-page-node-id="8u3GbLZyhPXEEFDaAkXKyq" class="own m1">成员 1</span></td></tr>
+<tr data-page-node-id="ehC7KDvX7zCLVFcxye45CK"><td data-page-node-id="VOU7OAPaVBtTdAzduZbKcs">B · 环境感知</td><td data-page-node-id="yTxdIgDi7VtsHHUHdEmRnr">这房间现在什么条件？适合睡吗？</td><td data-page-node-id="HfuCMtlT357S0ziBByjBbI">5</td><td data-page-node-id="M5AOiNPhevtmfLtG07K4tA"><span data-page-node-id="AFLsolC3KbhPxHuLb3X7rm" class="own m2">成员 2</span></td></tr>
+<tr data-page-node-id="XDcdAJY57nRUmL3SuDR5qs"><td data-page-node-id="Alp67BoyVJ3X9u4feTCqUn">C · 环境调节</td><td data-page-node-id="OcwPDBZPk52MhUve3AEItV">不舒服的时候，系统会自己动手吗？动了什么？</td><td data-page-node-id="vusVnCNFaDGL3OxsvfTPkR">3</td><td data-page-node-id="PPRCNBWGdnoS8BgDl3OWku"><span data-page-node-id="0setx6RtEMcmzMNjydCfwV" class="own m2">成员 2</span></td></tr>
+<tr data-page-node-id="Ri9mM82buMIUspUGIlcZeI"><td data-page-node-id="WliywHeAzop7qZMZliSDJD">D · 记录与展示</td><td data-page-node-id="Sq9UmsaPqGeMKiTagfK4qq">我现在能看到什么？过去一夜发生了什么？</td><td data-page-node-id="4tcs3zXA3n5R1a7lvBZ2zL">5</td><td data-page-node-id="g9jw7QKH3BXok3K4GmJKsr"><span data-page-node-id="eHt7pOJ6ENzcRXaspdchSj" class="own m4">成员 4</span> <span data-page-node-id="UHzOyNJiMsYvvoRgYxJPT8" class="own m5">成员 5</span></td></tr>
+<tr data-page-node-id="MC6ZWMlkNbqiFp0BgrimBP"><td data-page-node-id="Px7ON7C5cy8dG9YTMSSt6h">E · 系统可信性</td><td data-page-node-id="J4ryELvyrnYVYw1Ww0qVnz">看到的数据是真的吗？设备还活着吗？</td><td data-page-node-id="iKJiOBbKeeTsgHseCSascK">4</td><td data-page-node-id="DLExSfPGDLyyyoCZE1DceV"><span data-page-node-id="NYD3M6q6dBozKsw3abFqpn" class="own m3">成员 3</span></td></tr>
+<tr data-page-node-id="j0tkttorkeU5vNthoHLEtA"><td data-page-node-id="9UGjyI5LxokWP7vF0C8B4t">F · 配置与说明</td><td data-page-node-id="owqkW0OFXsmEIWLxSA3uDs">这块表是哪台设备？按什么阈值在动作？</td><td data-page-node-id="hZPDYKFECZlHgi6WxPcF59">2</td><td data-page-node-id="hsTYIahRaOjqinyMoA8jww"><span data-page-node-id="dTYN8mxTphtn30ImutCfSe" class="own m4">成员 4</span> <span data-page-node-id="OosKv2ctsvG3Yj9qOWy7Yl" class="own m5">成员 5</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 data-page-node-id="UNqRh7PhYMJv05LQTgVHLT"><span data-page-node-id="qy0QanFrBMP856f1Ycd7DW" class="idx">03</span>24 项业务功能明细</h2>
+
+<p data-page-node-id="OonOun9iiDOZK09M33pkT1">每行的"用户看到什么"是最重要的一列——<strong data-page-node-id="0XKGZOggQSonaRLlHYzk6t">它是验收依据</strong>。做完了但页面上看不到，就不算交付。</p>
+
+<div data-page-node-id="aMjoTLCvtuz8pmhj0eLQl7" class="tw">
+<table data-page-node-id="DbH7TXE32JUqVEU4HF5LsC">
+<thead data-page-node-id="d4YJtB4vKksO1pCEoIGDTr"><tr data-page-node-id="wupGaMG599wzY8irxoOy56"><th data-page-node-id="99DffpTsrxvzFvUGqdNBP0">编号</th><th data-page-node-id="FNK0cXtuW8GSdJQ1QpzLAK">业务功能</th><th data-page-node-id="nhBS1gEjJIp8mlkwbpkzRd">业务描述（做什么 · 什么时候）</th><th data-page-node-id="ZJO8vtiaQIqDkGEyHuknwj">用户看到什么</th><th data-page-node-id="ZBqB9bnbHBGIOl7npn0fkl">主责</th><th data-page-node-id="rDgtMTzXYdIDQxJ61cA4DK">协作</th><th data-page-node-id="0mS143WCdgeGU8gFvUqCIS">优先级</th></tr></thead>
+<tbody data-page-node-id="CT3EZtdEUvxWFlasGNPOoQ">
+<tr data-page-node-id="LnCXps6oJeUWnhQs4HMzAC" class="grp"><td data-page-node-id="iF29v7e80XFCm5FZjXCfAT" colspan="7">A · 卧床感知 —— 回答"床上有没有人、在不在动"</td></tr>
+<tr data-page-node-id="ThGqkKHFhgkGDYNSuErNAM"><td data-page-node-id="RCCiBNxYrfr4e44D0sqrQM">BF-01</td><td data-page-node-id="MBVua8Y7wcRomOapLnAlIZ">在床 / 离床识别</td><td data-page-node-id="muby2tvkQAjI4nsFHJ5evg">压力越过在床阈值并持续 5 s 判"在床"；跌破离床阈值持续 10 s 判"离床"。回差防止在阈值附近来回跳</td><td data-page-node-id="lOB482PTGOi3tn6dmF0xdD">页面顶部状态徽标「在床 · 已 2 小时 14 分」/「离床」</td><td data-page-node-id="R1phDR1Ve0X6BPoIF7g08X"><span data-page-node-id="L1agBI6qGYT0IsXEtrhYER" class="own m1">1</span></td><td data-page-node-id="K9iYh6Y1jJ1G8KnLDIs5CN"><span data-page-node-id="ndYzwNjXMgTcUNGp5h3hSg" class="own m5">5</span></td><td data-page-node-id="FjNxrCyFoBYScbgvkamlj2"><span data-page-node-id="9LXEbGRfWQxzphV02IEjpq" class="badge p0">必做</span></td></tr>
+<tr data-page-node-id="xmOfC873en8LhDrLIGWQdx"><td data-page-node-id="IBR0EPx0JyyjcqgHLYShI7">BF-02</td><td data-page-node-id="QGHsKvWbst6FYAlgCYAw7D">体动识别与计数</td><td data-page-node-id="IS1kRW7dnTPQxLOU2SnCM6">10 s 窗口内加速度 RMS 超门限记一次体动，两次之间至少隔 5 s，避免一次翻身被算成多次</td><td data-page-node-id="T3u7u6f2wRhhy3nZQnulmE">「体动 14 次/分」+ 近 10 分钟柱状条</td><td data-page-node-id="lwBwIl8phzU7zqjFhXBNcX"><span data-page-node-id="HYu0SY6HcE83LEFlU9vqjj" class="own m1">1</span></td><td data-page-node-id="FLx5C4rSYU7LVbftYNAz1Z"><span data-page-node-id="ZHekO4bF3F1oEc4ByFg9Yv" class="own m5">5</span></td><td data-page-node-id="9xMlRMLLMBippMXdrMJypp"><span data-page-node-id="kxcmaNFHNZroXzHPT52kKX" class="badge p0">必做</span></td></tr>
+<tr data-page-node-id="deU3MhyooPjvaeSaZYV0FA"><td data-page-node-id="Mb2UHyIGiwWNeitRxjiwWm">BF-03</td><td data-page-node-id="uDH0LQ3blBjmwh8sbQNcEa">在床时长统计</td><td data-page-node-id="HpPpyxAqtSjNM3RgcdVj7a">按自然日累计在床时间，扣除中间离床区间</td><td data-page-node-id="JpVIZoAZATfqW2vo8sgJnc">日报「在床 7 小时 12 分」</td><td data-page-node-id="SIQwEKbTOAQJtCsPagUGFW"><span data-page-node-id="5cVZJYz6GT0IJjaBCmDEh1" class="own m1">1</span></td><td data-page-node-id="TGpQCES1v6NV6EF8fwZu5P"><span data-page-node-id="Y946ICeq8MyWJXtROqo6dp" class="own m4">4</span> <span data-page-node-id="S06C9IFRWFrT8Nk2vjmg1T" class="own m5">5</span></td><td data-page-node-id="mvqKo5FrFgZbQmrlz7rF4u"><span data-page-node-id="bA7cnTXFgNFsM9oYy45Fak" class="badge p0">必做</span></td></tr>
+<tr data-page-node-id="ZSVA7BsT8NHbZQMuGX7S1S"><td data-page-node-id="Vhmdz68CuGz5FhTmhkt7xH">BF-04</td><td data-page-node-id="pTJL5H0ky3CkgEDcrTVciS">离床次数与时刻</td><td data-page-node-id="ooMA2DYFVjJZFjGSScR4Td">每次"离床→回床"记一次，保存起止时刻与时长</td><td data-page-node-id="GGLDfjhw4TqgBYCGP9uynn">事件列表「23:41 离床，23:46 回床，共 5 分钟」</td><td data-page-node-id="FnaDbyFXUepmgD3IHRfJSK"><span data-page-node-id="NE7kzFFwLXdqH1PxPNFS4e" class="own m1">1</span></td><td data-page-node-id="yFHfAq4YNznD5NztHHmupD"><span data-page-node-id="lpKIGkntsH3FguNtCEtJ1V" class="own m4">4</span> <span data-page-node-id="jIHQIxP66ebuJvO1tuGDWd" class="own m5">5</span></td><td data-page-node-id="t1d7CJA2Ns6YYMPjCdnod4"></td></tr>
+
+
+<tr data-page-node-id="EMkz50ze230G8D3KwjEfrk" class="grp"><td data-page-node-id="F1Ni0rShuwfSbvD8i6Y3pd" colspan="7">B · 环境感知 —— 回答"这房间现在什么条件"</td></tr>
+<tr data-page-node-id="0LoaTkFzVwCQhAK0tSCIA6"><td data-page-node-id="RKsOgbVEgSafom3itwF2zX">BF-06</td><td data-page-node-id="sXIVBxpzRYqE82Nd1KAqLt">室温采集</td><td data-page-node-id="mtZzydi1W7tBfoKCPnopir">每 5 s 读一次 SHT30，超量程或跳变标为无效</td><td data-page-node-id="l5azTnusWd0ExwMenQgnyC">「24.3 ℃」+ 数值旁的「适宜」标签</td><td data-page-node-id="MvoC4fPhVWPXpgrHZ6RFhk"><span data-page-node-id="RRxzxuaO8LMIsenFgm3VNO" class="own m2">2</span></td><td data-page-node-id="ib35RDvBFCoXWulaVz4WYb"><span data-page-node-id="1ltsWPADsfVKyXgCAZeVre" class="own m4">4</span> <span data-page-node-id="5mLvvmu3D2eIEXgSlkzJsJ" class="own m5">5</span></td><td data-page-node-id="3zOs8FoYkTkeaybm21dIf5"><span data-page-node-id="tJwVhUomVXh8zgRJFSXljb" class="badge p0">必做</span></td></tr>
+<tr data-page-node-id="aYBEpi46ROzhiKxknqhdLC"><td data-page-node-id="g9ZsoAiVn3MG04Z8BvW7eI">BF-07</td><td data-page-node-id="6MR9ExOzUYXGbfDNtWDOdi">湿度采集</td><td data-page-node-id="qiw9bC8gD2ZswlovuC9o0s">同 BF-06</td><td data-page-node-id="GWe78orxlnukscCUrZRdHl">「52 %」+「适宜」</td><td data-page-node-id="mnwCGgC90BA6LKz43Iymlw"><span data-page-node-id="DmAQ9xC5BzjNmERGa6I1E7" class="own m2">2</span></td><td data-page-node-id="hbOhgKvWXqqlwQACX8cqql"><span data-page-node-id="oE1aFFzUP26AXRCszuCKPW" class="own m4">4</span> <span data-page-node-id="0bqjDq5v9mowbHVzr6ZxZt" class="own m5">5</span></td><td data-page-node-id="KOAfYZQHHG3evlCgs5v2Fh"><span data-page-node-id="pEwUMQfod4g6lYUsCsuSLQ" class="badge p0">必做</span></td></tr>
+<tr data-page-node-id="LMPomwqE8IMxSdNy0uaO8f"><td data-page-node-id="9fmErB3Pl65DSQIjTYhKkT">BF-08</td><td data-page-node-id="3HlOEVkQOdDBlhxCuHhJEg">光照采集</td><td data-page-node-id="DDTI0PFYWzh2sgTR8A4TtO">每 5 s 读 BH1750，输出 lux 与"是否影响入睡"的判定（参考 10 lux）</td><td data-page-node-id="gOqtGiNvF4IiZ5FuRgG04o">「4 lux」+「暗」</td><td data-page-node-id="UgV7NLayLBXmEAEVYeCR6e"><span data-page-node-id="tBLnMwVolOmE8C4kaPUmxE" class="own m2">2</span></td><td data-page-node-id="CavVG1KhGIz8rIvSNtyOcp"><span data-page-node-id="TAxLFxY6Lb0r52Na9oAN4j" class="own m4">4</span> <span data-page-node-id="Y3aDQ4Gp7u7K0lMwioaCpA" class="own m5">5</span></td><td data-page-node-id="bVlM16tKRgSN6dQZtwA75P"><span data-page-node-id="jPXmyiLNOqdL8AlkWPLxwX" class="badge p0">必做</span></td></tr>
+<tr data-page-node-id="ztX4doR7ETB2W56HP3ruRX"><td data-page-node-id="F9Ezdhf048zjUlfMxWwVUz">BF-09</td><td data-page-node-id="0jBhtGKc7xTwF8QHFPkp8U">CO₂ 采集</td><td data-page-node-id="rFIgqR6Tr1LW8Q9CQz92gm">每 30 s 读 MH-Z19C；未接入时该项固定为"未启用"，不显示 0</td><td data-page-node-id="K9ExbccFpXZTRak7sLu6Wl">「1180 ppm · 偏高」或「未启用」</td><td data-page-node-id="AW67EjeZcDLMVAuEMf4sG6"><span data-page-node-id="1ymxsG4uWaLVYq92rABCkK" class="own m2">2</span></td><td data-page-node-id="vxB3c5W6fNzCD53rI24Gkb"><span data-page-node-id="mRgop98EGUdxcomw6MtVZu" class="own m4">4</span> <span data-page-node-id="SlzFfhaEMhqB0OxKtClfxV" class="own m5">5</span></td><td data-page-node-id="HeC7Te4Y9zpAoQH7yOvqqa"><span data-page-node-id="LO3wclP4kJghX2ioIizjbh" class="badge p2">可选</span></td></tr>
+<tr data-page-node-id="WV8CYgeU0DemI7lxDLlGPB"><td data-page-node-id="JEAAQYstT4CiOT5CxKYEEl">BF-10</td><td data-page-node-id="eQfCLONCebqsnZIrZCPOVq">环境适宜度判定</td><td data-page-node-id="KS7SjD3uvshgp07eKNIcEP">按温 / 湿 / 光 / CO₂ 四项阈值逐项判定，再汇总成一句结论</td><td data-page-node-id="mwLMePrzfwRB5KDjj1YCNe">一句话「现在可以睡」+ 四项标签，附不合格项</td><td data-page-node-id="SahNgBu7wCP7G67TnDGDgh"><span data-page-node-id="qu2ZLuALlOlMgn1kbPETcH" class="own m2">2</span></td><td data-page-node-id="FcAmjIBFWc80vvHVDezuNL"><span data-page-node-id="j6tImJdrGOn7Z6X3vsYW4K" class="own m5">5</span></td><td data-page-node-id="h4BjxHAiG04iErqKJPaoHE"><span data-page-node-id="7rKnqzpEismIDvGjshleut" class="badge p0">必做</span></td></tr>
+
+<tr data-page-node-id="lsOeGrzoam3bZSzrmvEPoK" class="grp"><td data-page-node-id="XlcOJH7uioiKPFOGpDXeV0" colspan="7">C · 环境调节 —— 回答"系统会不会自己动手"</td></tr>
+<tr data-page-node-id="JP5BEy3rrbGxQYFR6bKkGk"><td data-page-node-id="c6hhXBlGgOCEkx7GWmEW9U">BF-11</td><td data-page-node-id="0yZlZXtGlF6xcQwsb4rvBf">温度自动调节</td><td data-page-node-id="Rd20sqGKgNB3yJgFxH0i2q">温度 &gt; 27 ℃ 开风扇，&lt; 25 ℃ 关，单次运行不短于 60 s，避免频繁启停</td><td data-page-node-id="DA7WFYChd8oKwVC8VLaqiw">风扇卡片「运行中 · 因室温 28.1 ℃ 高于上限 27.0 ℃」</td><td data-page-node-id="ys5A3Vdb3PPvs3c1pNak9C"><span data-page-node-id="a5yEOsZF3le1yO5J1OENGV" class="own m2">2</span></td><td data-page-node-id="m3krbQ3HNgG6NIIn3RIyBc"><span data-page-node-id="ouJODr2P7MePuI4tVPA3Wn" class="own m4">4</span> <span data-page-node-id="86Kyg5DNtqbSg4mMUjm14V" class="own m5">5</span></td><td data-page-node-id="rROG2h8vJ9VHYHFha8d97E"><span data-page-node-id="UGuyWo8bwq7H7HRYPDU7Ll" class="badge p0">必做</span></td></tr>
+<tr data-page-node-id="mmHVxMADXM5D8V0Vc90S4X"><td data-page-node-id="xhqHKW4WXAVkl3F1yPsIFl">BF-12</td><td data-page-node-id="ix79As7CYUHB3qLTtm2IHn">手动开关风扇</td><td data-page-node-id="gQaHbHrIuePPD7yvBaJYwt">在网页上直接开关，手动状态优先于自动，1 小时后自动恢复</td><td data-page-node-id="9YCZVSZAWAS3mxKiy9EG1N">风扇卡片上的开关按钮</td><td data-page-node-id="3O2uZbxlGnNYVuc7AX9MKX"><span data-page-node-id="M7qjbGc6cjtEdQiZSItMwX" class="own m2">2</span></td><td data-page-node-id="F96xuJkUAlemEwi84aa38h"><span data-page-node-id="CGFUPvwFKHfrwiSAoHwV8k" class="own m3">3</span> <span data-page-node-id="fkqPJhVpbxP9F3CG5mgoUg" class="own m4">4</span> <span data-page-node-id="KeTKTsaZuvJetLLKo1t5jt" class="own m5">5</span></td><td data-page-node-id="ZgiVlSUqNNcbboRne2fxmF"><span data-page-node-id="rDr9W21r0zqiWIICn47FlD" class="badge p2">可选</span></td></tr>
+<tr data-page-node-id="O08WcPnTJo6sSZAy1Z1Wle"><td data-page-node-id="09mt9aIc9c73dJs3dcPeUk">BF-13</td><td data-page-node-id="OF7evTUgwIdSdNRH4lmnFb">调节记录与原因</td><td data-page-node-id="sXCjlQrkB8W69Mf4jy0RBb">每次开 / 关都记时刻、触发原因、当时温度，可回溯</td><td data-page-node-id="KK1HtmJkuTNt9uihhCAMsc">事件时间轴「01:12 风扇开启 · 温度 27.4 ℃」</td><td data-page-node-id="bTmlHv5jj2ZxCVbtazm9bp"><span data-page-node-id="JVVV8Pltzgg9iwZGXRyGiC" class="own m2">2</span></td><td data-page-node-id="WuwoOjS39zBGLzmi5Kw84e"><span data-page-node-id="iP894Ho6QUeWb8rPAHFmmE" class="own m4">4</span> <span data-page-node-id="gRWirjsI5mOUH9BkPFB2jz" class="own m5">5</span></td><td data-page-node-id="A5dFINoKAmn4ZVMEgoA0gk"><span data-page-node-id="KOBQ7p3KqP2UciZXQtBixF" class="badge p0">必做</span></td></tr>
+
+<tr data-page-node-id="m7tb0lPNiicq3kGMyaVg17" class="grp"><td data-page-node-id="XS6izBNX36lfCOgTvDluz2" colspan="7">D · 记录与展示 —— 回答"我现在和过去能看到什么"</td></tr>
+<tr data-page-node-id="xg3uww6zfHwErRXFrFwwsM"><td data-page-node-id="F3prG53hHhspLpsgMzCie1">BF-14</td><td data-page-node-id="yTSAu1CDclyFCvcGnIZrMi">实时状态看板</td><td data-page-node-id="r0qFvokyEmio5Qx06ghRbw">2 s 刷新一次，把两台设备的最新状态汇成一屏</td><td data-page-node-id="GQBtiw3UrIH2wutATvt9ZR">首页：在床状态、四项环境、风扇状态</td><td data-page-node-id="ffmI6i15srdlk4K03YAbP1"><span data-page-node-id="6nb2EDAoc5awHLtHmMGN9m" class="own m5">5</span></td><td data-page-node-id="Jw4B4CSOBzjXlzlLo3HfqP"><span data-page-node-id="Adts2yRjTfQ5ekzBMtlOFD" class="own m4">4</span></td><td data-page-node-id="UCsRQy9HtrBaNmnV6QpQdV"><span data-page-node-id="82q25Ly7KGvhBE15H4Mdyj" class="badge p0">必做</span></td></tr>
+<tr data-page-node-id="kYohIqI1uH9OhDJE50fTd2"><td data-page-node-id="UvBBCrJnHqoTy4BjzKiCsc">BF-15</td><td data-page-node-id="rcwQ2oKSACGcu4aWS2oQia">历史曲线</td><td data-page-node-id="EqHKF9c89NqKUHoZHQYZfs">按 1 小时 / 24 小时两档查看温度、湿度、光照的变化</td><td data-page-node-id="dI6CxrwAZhJqlauJCRU18r">历史页折线图，可切时间范围</td><td data-page-node-id="PPLKgfCEyOgayIWLix9sm4"><span data-page-node-id="sH5Oy6A0V2B1BRw0dHL3Mh" class="own m5">5</span></td><td data-page-node-id="7cDJcATrzPeVExOvvyV7Va"><span data-page-node-id="uCQUkBuYvntYVaPPPOICxn" class="own m4">4</span></td><td data-page-node-id="pV1HgtLXxOK60y4bRUvzKR"><span data-page-node-id="egwbnXT7vkKSER9B7GHZz6" class="badge p0">必做</span></td></tr>
+<tr data-page-node-id="SiSu4jT3Kpp35eHpu7HO5f"><td data-page-node-id="SwlIZgLUVOB9xbkxYeHxS0">BF-16</td><td data-page-node-id="b5OB4XFJfS1jIwF0OccyAp">事件时间轴</td><td data-page-node-id="hoYQwGTyPAVABppnLc4Kmh">把上下床、体动峰值、风扇启停按时间顺序排成一条线</td><td data-page-node-id="JDguPqRgihw6M48xeWG7jU">时间轴，可按日期回溯</td><td data-page-node-id="4jri5OR7VLKRAoQyulPrwp"><span data-page-node-id="RBbrRxfPLtDz9mT4K7zrL8" class="own m4">4</span></td><td data-page-node-id="A8hUD5OnBwZHqT1oQFmykS"><span data-page-node-id="p40O7goBoiCoXTPmQ8gafq" class="own m5">5</span></td><td data-page-node-id="nO1ugo91EI0s3f3KWGEHhe"><span data-page-node-id="IYBxHuUEIsfgGjaFxSj2uB" class="badge p0">必做</span></td></tr>
+<tr data-page-node-id="PvV0BszLp9iJ629m9zgqyp"><td data-page-node-id="Cd9ngC9daHI62f9A0WErMY">BF-17</td><td data-page-node-id="TXTHOyfsc1VG2mCJcpXyK9">设备在线状态</td><td data-page-node-id="UiEKgj9RTUrxV9OsLh960G">显示每台设备最后上报时间与在线 / 离线</td><td data-page-node-id="fceuXqopddfDuCJO5ephbw">设备页两张卡片：「床体节点 · 在线 3 小时 12 分」</td><td data-page-node-id="UiCQu1rY10qdMv2kpJNg0F"><span data-page-node-id="RnBfkG4dteagoFU2buVI12" class="own m5">5</span></td><td data-page-node-id="MhwjRPK4XGQHBU7pViA18X"><span data-page-node-id="HmEH1fU9qlH1fOqpiTnw4o" class="own m4">4</span></td><td data-page-node-id="VTPx8WtYN68fJuWNjdPOfF"><span data-page-node-id="co4m0BY2u89RDNHzXdsDMv" class="badge p0">必做</span></td></tr>
+<tr data-page-node-id="GG7ANVQxDApo0wanPJynln"><td data-page-node-id="PdnXXi7KDm3Mwlhf4DQ2Hf">BF-18</td><td data-page-node-id="9lX3joW08P5WdlYPlLFVvS">数据导出</td><td data-page-node-id="vqwYAUXsTL7PBbF2TfyCPx">按日期导出原始记录 CSV，供写报告与复核</td><td data-page-node-id="SYUktWulXLGahD07tbCBxA">下载按钮</td><td data-page-node-id="i7Gmw9vellr11Tkkty7n4E"><span data-page-node-id="LCrNFRWsMuayORmWnahgTQ" class="own m4">4</span></td><td data-page-node-id="9JjFXI9HVPMReYOZb5pP2R"><span data-page-node-id="qabasakOEwbZqfa49eSRHg" class="own m5">5</span></td><td data-page-node-id="syoqBHSGoeyGiK7MwIOrAe"><span data-page-node-id="Ww5gYYX77zzR53Y9TAr6wz" class="badge p1">增强</span></td></tr>
+
+<tr data-page-node-id="LaUtMbLPDwJS9GgLaq1xsB" class="grp"><td data-page-node-id="iE4VZ6XutIMbEexAvDrBnW" colspan="7">E · 系统可信性 —— 回答"我看到的数据可信吗"</td></tr>
+<tr data-page-node-id="ji9n7ipU5EoffcYhqGvJcY"><td data-page-node-id="bJCy66UVHsxP7sucV98Qgv">BF-19</td><td data-page-node-id="BoBk5FKQYvLcdFXys6QRSp">设备离线提示</td><td data-page-node-id="A5ChREIHXD7oBOX7glc9mw">超过 15 s 未上报即判离线，<strong data-page-node-id="nT90yZtnMejZb1iuDYt9vY">同时停止继续显示旧值</strong></td><td data-page-node-id="QE2p4hmowKLxgKePTgwuGm">卡片灰化 +「设备离线 · 最后上报 20:41」</td><td data-page-node-id="SYaUyXjYFaRNZDVvuUs23y"><span data-page-node-id="NDcssPbLA9ehcidUjaACc8" class="own m3">3</span></td><td data-page-node-id="vRnuY0kEzQwewaEkCyPgq8"><span data-page-node-id="A8T7wXgLZuzKuiwgybOcqo" class="own m4">4</span> <span data-page-node-id="U2G37yJw9rJC4krvmI04H9" class="own m5">5</span></td><td data-page-node-id="D2OAu9Zzvu79CKYdoxAckr"><span data-page-node-id="UZyTv4NAkdYZMwtrzp0Q8H" class="badge p0">必做</span></td></tr>
+<tr data-page-node-id="nUuYAdCske4Pb5IZ2Cr6JF"><td data-page-node-id="r6HDXSTg5nbCPzp6H3SXlD">BF-20</td><td data-page-node-id="p5tFlvsnidqFrRJX36eHlp">传感器故障提示</td><td data-page-node-id="LMUgwrZVXI0vjUGz0JeCYH">节点自检发现脱落 / 卡死 / 超量程时置状态位，上游据此显示"不可用"</td><td data-page-node-id="najGQqPNDoksezDOeiiFWQ">「温度：数据不可用」而不是「0 ℃」</td><td data-page-node-id="5i3C4EfxZaAygoPYJPlFn1"><span data-page-node-id="y0NmZx7qhB5HZkXp3O0HEY" class="own m3">3</span></td><td data-page-node-id="lZzIZuS39gOGBi7U4yZ2TZ"><span data-page-node-id="402KYC2TwWJimDTHpkUAEP" class="own m1">1</span> <span data-page-node-id="p1VMtG0CmGN1DWngsP3C34" class="own m2">2</span> <span data-page-node-id="xIBBVe8xDiWjngemVhdKA3" class="own m5">5</span></td><td data-page-node-id="FQS1uxBFQi6RsSphcgHoqY"><span data-page-node-id="kyAvCOr3vZcvBH21D8Md04" class="badge p0">必做</span></td></tr>
+<tr data-page-node-id="KzVb2b2M81nD6ImCqYDT80"><td data-page-node-id="97tXe1Jq5OXL3MmXv3XpwF">BF-21</td><td data-page-node-id="UJEiK3w2IxkICwXl95QJx0">断网续传</td><td data-page-node-id="T6wXR92gzaSyV3GOBFWirV">断网期间数据存节点本地，恢复后按序补发，服务端按序号去重</td><td data-page-node-id="90QAM40QpORe6q4PTQWibw">用户无感；设备页显示「补传 12 条」</td><td data-page-node-id="YytWzWdwZZp9R7J7pzg4zT"><span data-page-node-id="isiJGWZb158g4eZvfXwCN7" class="own m3">3</span></td><td data-page-node-id="xN37FBXQaC0WDU4loMvzZV"><span data-page-node-id="mKiAWlGQisSmJBMkLRf3J8" class="own m4">4</span></td><td data-page-node-id="skkh5nyM8xXjlcbZsYCsrT"><span data-page-node-id="Zv2CHEu3JDYPbJH3l22Ltk" class="badge p0">必做</span></td></tr>
+<tr data-page-node-id="TGL6vKvrzh2f9F7GPCw9uh"><td data-page-node-id="WR8dpGdd5Fs2yYSttna5UI">BF-22</td><td data-page-node-id="jz33At9y8I6fa0SzYwaBU9">数据缺失标注</td><td data-page-node-id="juo6glpyEYyp881cJYlezq">无效数据不参与统计，单独计数并在页面上明示</td><td data-page-node-id="BzdJY18WQ7P4CeX32FFn2A">「完整率 99.8% · 缺失 7 条」</td><td data-page-node-id="UPfyZkjsDAmLZGSl9PaKIJ"><span data-page-node-id="9DCJCixvMrcGZhykZaOyLb" class="own m3">3</span></td><td data-page-node-id="hGtQZnPJ7pjfelF90a0Ru2"><span data-page-node-id="wfJkaJs80u5un1y7uDvnGi" class="own m4">4</span> <span data-page-node-id="BnIaKdscRqwGwsAfrCH6Rt" class="own m5">5</span></td><td data-page-node-id="uz1Z9Ncz60PwmXEBl4sHe0"><span data-page-node-id="YD0GE1bd1bn8utSJ0DPlC1" class="badge p0">必做</span></td></tr>
+
+<tr data-page-node-id="f65DysNcq5GILJCTyyqI9V" class="grp"><td data-page-node-id="efE1LRN1CrFDm9hs7L7DyO" colspan="7">F · 配置与说明 —— 回答"这是哪台设备、按什么规则在动作"</td></tr>
+<tr data-page-node-id="0X5ORmO0WlGZuDxI2EISEf"><td data-page-node-id="3GQOqY9A1FKziikywwd32n">BF-23</td><td data-page-node-id="sxqMpWnNQUI9yQJsTDsTww">设备注册与命名</td><td data-page-node-id="j0LdJpwqOiHNs5FZBxzP1f">两个节点使用固定设备号，后端登记后页面显示可读名称</td><td data-page-node-id="jy93ZG5hsY1FdTx5Qw0tjy">「床体节点」「环境节点」而不是 MAC 地址</td><td data-page-node-id="SUXfS6ILgxtxKA6CgGMYIV"><span data-page-node-id="YMnB3pIuLVMWyBxXvD2gTi" class="own m4">4</span></td><td data-page-node-id="WgJa7lT4OuQhsYYD4MD5oU"><span data-page-node-id="3q9fogy0KIiZCQcLWH96CM" class="own m3">3</span></td><td data-page-node-id="5hLEbWcn520yZV1ybIC2Cc"><span data-page-node-id="CWZQWd1xO4Y22PXRDWlzUl" class="badge p0">必做</span></td></tr>
+<tr data-page-node-id="kvewFZcVmXKZV2baFGhIkg"><td data-page-node-id="YQdtArVt8gUrlTDWLJE5IQ">BF-24</td><td data-page-node-id="FaiNGqvBLC1VY9KXypbcL2">阈值查看</td><td data-page-node-id="84Rez6oAHJvC6XV0hRj6pZ">页面展示当前生效的阈值与回差，让用户知道系统按什么在动作</td><td data-page-node-id="qO0WexbBNCyP0moS5ba9v9">「当前：27 ℃ 开 / 25 ℃ 关，回差 2 ℃」</td><td data-page-node-id="xR9kfhdCcJzIjkwfKgzfwD"><span data-page-node-id="om2Eky0tgLjaCkBg6nBmWF" class="own m5">5</span></td><td data-page-node-id="rGQ8byFllAXSDfW4KLeJi8"><span data-page-node-id="X1C8X9B72vcRMPPTtCHLyJ" class="own m2">2</span> <span data-page-node-id="CDkM1n74lTHad4oC8frCCv" class="own m4">4</span></td><td data-page-node-id="bP9fBasec6ptAGoAbW9kiZ"><span data-page-node-id="9mOWvWtjrvWgThM1DK9tda" class="badge p1">增强</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 data-page-node-id="J6eogaDVaDW2YJWVp3q1Vp"><span data-page-node-id="pd4W1gBoyq1FxoshW0zkAn" class="idx">04</span>按人汇总：谁主责几项</h2>
+
+<div data-page-node-id="drnrQ3skGh05IL3AL9yrSm" class="tw">
+<table data-page-node-id="7njum75PEezlH3VGmDP8zf">
+<thead data-page-node-id="40MjPDlv54ITNBsdeRNowV"><tr data-page-node-id="HUZmIf99aKlAjymTlun5ny"><th data-page-node-id="RHLeetReQj99olpEoobZd4">成员</th><th data-page-node-id="p6E2GWxpXcI1bldFgYDgQz">主责业务功能</th><th data-page-node-id="DPiwpm8zkva5vYJZgxtN23">主责数</th><th data-page-node-id="tqBhFoC5lWCvxc5JU8b1GL">协作数</th><th data-page-node-id="wKnO2EABqPgPBpQt0RjOHr">对用户意味着什么</th></tr></thead>
+<tbody data-page-node-id="4TEzBxF4EqW7RcHHeivBC1">
+<tr data-page-node-id="B1NORLkkxOBHsv4NZ8jSuJ"><td data-page-node-id="jIZOB5UAgnKhGE26dEQqtb"><span data-page-node-id="zItqagnF2crRKjtGaprOM0" class="own m1">成员 1</span></td><td data-page-node-id="M7BhSL0akPpEbmdjjmaidE">BF-01 在床识别、BF-02 体动、BF-03 在床时长、BF-04 离床次数、BF-05 静止提示</td><td data-page-node-id="EQ1QV4gBQYSLWuRKh5i7jH">「昨晚我干了什么」</td><td data-page-node-id="xcwSfmBHSp5i20c4URfbVd">1</td><td data-page-node-id="vsicZ4a7lo6NfZk0syl9jQ">「这张床知不知道有没有人」</td></tr>
+<tr data-page-node-id="v1wqYKWJmFD6P8M5nIgElU"><td data-page-node-id="dDEIlWA2IoADp1xHtrZBMk"><span data-page-node-id="dzAgNhBPBWhtXapdgb6wRG" class="own m2">成员 2</span></td><td data-page-node-id="3w2eFHceEvhZpR6CPfw3Ol">BF-06～09 四项环境、BF-10 适宜度、BF-11 自动调节、BF-12 手动开关、BF-13 调节记录</td><td data-page-node-id="wSRkTyPh1HVJZZsPsAfqa9">「房间舒不舒服」</td><td data-page-node-id="EQQIgiUKmwlSyoVRZqDFP7">2</td><td data-page-node-id="gpOfsss8PDc3DAGpLN2Ql5">「房间舒不舒服，系统会不会自己管」</td></tr>
+<tr data-page-node-id="5niI87QTC6APZ60Zr2Poko"><td data-page-node-id="vaML5l1IrGcSUi086kaZ0U"><span data-page-node-id="GQsFG6cBL1zylpRnc9XUWO" class="own m3">成员 3</span></td><td data-page-node-id="eBX8OiM0sWHS0n0lbfIfTW">BF-19 离线提示、BF-20 故障提示、BF-21 断网续传、BF-22 缺失标注</td><td data-page-node-id="3mzNianaPEuu08xzwCtEgP">4</td><td data-page-node-id="nlm1OEQ5DrdNRIWzQ9cpU2">2</td><td data-page-node-id="Y5QEf2tutZCFDg1Qaj8bGt">「看到的数据可不可信」</td></tr>
+<tr data-page-node-id="8FJnF62WBGFpipAP5qbKQo"><td data-page-node-id="lGDYoQkMAD6ZxNCW4I9vmo"><span data-page-node-id="Snfy8wPKDhR4TF9didrsZX" class="own m4">成员 4</span></td><td data-page-node-id="mgktZiffdaQsZHwfuDHof2">BF-16 事件时间轴、BF-18 数据导出、BF-23 设备注册</td><td data-page-node-id="Kj1UL0WzPedEuwr8RrMbgi">「能不能看昨晚发生了什么」</td><td data-page-node-id="UCLjuMOh8Z18cLrmuxGCE8">11</td><td data-page-node-id="dFYnDwqzoHhDtvlHNdsVvV">「能不能翻回去看昨晚发生了什么」</td></tr>
+<tr data-page-node-id="XWkp6saQzPV4KIoNE1VN0m"><td data-page-node-id="UHidIwwu8pTIOLY2AUc4oH"><span data-page-node-id="pPW0CFE7PlPqFH3t7LMo11" class="own m5">成员 5</span></td><td data-page-node-id="0LDgxE8Y1yvWYkWncCGlib">BF-14 实时看板、BF-15 历史曲线、BF-17 设备在线、BF-24 阈值查看</td><td data-page-node-id="ucGshFbzyqjUZs3CRXABYn">4</td><td data-page-node-id="3Fop0EmKYWx447cCQPk55h">「所有东西看不看得见」</td></tr>
+</tbody>
+</table>
+</div>
+
+<div data-page-node-id="azhRWrvhNFGPFkMG0WIExF" class="card bad">
+<h4 data-page-node-id="VMVcVFsICWyoXOu38HclWm">这张表暴露了两个失衡，而且都会在第 4 周变成事故</h4>
+<p data-page-node-id="CQ7YXfGzGYQ19S8BE6K0x3"><strong data-page-node-id="nZl7wrHVnXEygUFzScEcIM">① 成员 3 只有 4 项主责，但它们全是"可信性"类。</strong> 通信本身不是业务功能，所以纯按业务分，他一定显得"活少"。但他的 4 项决定另外 20 项能不能被相信：离线提示做不出来，页面就会一直显示昨天 23:41 的旧温度，而评委以为是真的。<strong data-page-node-id="5nJAvXwRB4hlkBmUNOkZkF">对他的考核不能写"负责通信"，要写"BF-19～22 现场能演示"。</strong></p>
+<p data-page-node-id="ZlRAggAPlvhnhSDpIBG0Ax"><strong data-page-node-id="JERsCjgp0rrPPqG4PlXxcY">② 成员 5 是 17 项功能的协作方。</strong> 因为所有业务功能最终都要在页面上被看见。这意味着"前端最后做"在业务功能视角下等于"17 项功能最后一起做"，一定会崩。<strong data-page-node-id="qCmqekBubLw3KRYn1KCiAo">正确顺序：第 2 周他就用假数据把 17 个位置全部占好</strong>，之后每通一个功能就替换一个数据源，而不是等后端全做完再画页面。</p>
+</div>
+
+<h2 data-page-node-id="Ta5rVLEqfkmip3bJD6g08u"><span data-page-node-id="BkXBI31Fa47wxVNyhSddIW" class="idx">05</span>四个端到端场景：功能怎么接力</h2>
+
+<p data-page-node-id="qtEE9INKG4HLDSQzosXHAV">单个功能能跑，不等于系统能用。下面四个场景是<strong data-page-node-id="CYNVUvEnfbd2EJDO34UwMC">答辩现场真正会演的东西</strong>，也是验证划分是否合理的最好方式——每个场景都要跨 3 个以上成员。</p>
+
+<div data-page-node-id="TIbOLdmwwYbaNKj5DmP8Bo" class="scn">
+  <div data-page-node-id="ovCXli3OG0Yu0Z9LR7Fvui" class="s">
+    <div data-page-node-id="Z39R7dPQtAApnKLl6PVzkl" class="t">场景 1 · 正常入睡</div>
+    <h5 data-page-node-id="WKsDlCDh3uYJYNZBFjPhUI">人躺下 → 房间偏热 → 风扇自动开</h5>
+    <ol data-page-node-id="mmAGYoupUoaAh83CFWN1Wm">
+      <li data-page-node-id="qoTGEW80S1rlE9WYzwpMdC">人躺上床，BF-01 在 5 s 后翻成「在床」</li>
+      <li data-page-node-id="VQV1kQZlIIohz9KbKQkuGy">BF-06 读到 28.1 ℃，BF-10 判「偏热」</li>
+      <li data-page-node-id="qvYk5MoFMC65SJoT3AbC78">BF-11 超上限，开风扇；BF-13 记下原因</li>
+      <li data-page-node-id="00dAtPyMgxCHAhbFobBbNY">BF-14 页面同步显示三项变化</li>
+    </ol>
+    <div data-page-node-id="Eu1Kmr8mQynbywlSNBy2PI" class="out">跨 成员 1 → 2 → 4 → 5，全程约 8 s 可见</div>
+  </div>
+  <div data-page-node-id="DnADEbQox6qY3Ubz0b6RvA" class="s">
+    <div data-page-node-id="cFpgbDE0GKAuxN3JGf5vZY" class="t">场景 2 · 起夜</div>
+    <h5 data-page-node-id="OUFzh0rzZXn6thrYR9BV5r">人下床 → 记一次离床 → 回床后补上时长</h5>
+    <ol data-page-node-id="LuQ4t9m29A5BePa3ETVeIh">
+      <li data-page-node-id="QSrkHhl13ii8gD4q970FD4">压力跌破阈值 10 s，BF-01 翻成「离床」</li>
+      <li data-page-node-id="XBoq4FtyYspR6PWNxsTEAf">BF-04 记下 23:41 与时长 5 分钟</li>
+      <li data-page-node-id="j1t09EdKuQ7Yu51vKbFewI">BF-16 时间轴多一条事件</li>
+      <li data-page-node-id="8joKWnYqKIFEViT958Vz5L">BF-03 次日统计时自动扣除这 5 分钟</li>
+    </ol>
+    <div data-page-node-id="dTfAo99PfWTRDgFB8AH8Fj" class="out">跨 成员 1 → 4 → 5；夜间不应触发任何报警</div>
+  </div>
+  <div data-page-node-id="AhPgai5fk0TluZLtZgjrb7" class="s">
+    <div data-page-node-id="zSxgnM8oxOqHb1itXhrolK" class="t">场景 3 · 断网 3 分钟</div>
+    <h5 data-page-node-id="dWeUDfodDaC7mk4CTxicnF">数据不丢，恢复后自己补上</h5>
+    <ol data-page-node-id="GcBtPW5KaeGPXvLoQK2Q4w">
+      <li data-page-node-id="sAYx61wigBPndV3uJDY3X6">拔掉路由，BF-19 在 15 s 后显示「离线」</li>
+      <li data-page-node-id="VnEUO4e1oTT5EbC6QoF7fh">BF-21 把期间数据存进节点缓冲</li>
+      <li data-page-node-id="m3t9VCXQn5hCpNptxS2k8N">恢复后按序补发，服务端去重</li>
+      <li data-page-node-id="MM0e15bNgVGhCDE1sb3CA0">BF-22 显示「补传 90 条 · 完整率 100%」</li>
+    </ol>
+    <div data-page-node-id="QzkSkCdmQG1spNj9cj9P3K" class="out">跨 成员 3 → 4 → 5；这是最能加分的一段演示</div>
+  </div>
+  <div data-page-node-id="JvpLJIIwBjOyx74BbbrpQG" class="s">
+    <div data-page-node-id="beSSqOVfbxLnFulvtG7VgS" class="t">场景 4 · 传感器故障</div>
+    <h5 data-page-node-id="SESo23cKRDcC5zcNwSSpzL">坏了就说坏了，不假装正常</h5>
+    <ol data-page-node-id="XlGsddUGmqXbAb9iN7pDaO">
+      <li data-page-node-id="Mutnyw2rtlRl2KSz1a8JZh">拔掉温度传感器，节点自检置位</li>
+      <li data-page-node-id="onG4RpHml7C8yzXJp4Zf12">BF-20 显示「温度：数据不可用」</li>
+      <li data-page-node-id="I3klYnrerolojgEskbit2o">BF-22 把这段从统计中剔除并计数</li>
+      <li data-page-node-id="wrju0zJsZ1aQDohgWmH1eV">BF-10 的适宜度结论自动降级为「数据不足」</li>
+    </ol>
+    <div data-page-node-id="k2ZXhydeKGyNWXSMAftlc5" class="out">跨 成员 2 → 3 → 4 → 5；比跑通顺境更能说服评委</div>
+  </div>
+</div>
+
+<h2 data-page-node-id="UNML3O6IaHEcQzNAhaVM8X"><span data-page-node-id="6flUwvBPOiwyz3Dlbse4BL" class="idx">06</span>明确不做的业务功能</h2>
+
+<p data-page-node-id="Me9d8oMVKKTx17z3df5qpS">这份清单和上面 24 项同等重要。评委一定会问"你们能不能测睡眠质量"，答案要在一秒内给出，而不是现场想。</p>
+
+<div data-page-node-id="RXQAeZAQxwhFMpHIlPuepB" class="tw">
+<table data-page-node-id="hR85IQlpugF5eUYxmZMJdn">
+<thead data-page-node-id="BiIHKbZNp8gwF28aHQydsj"><tr data-page-node-id="bgXOQc50BxTozVjNOenDDL"><th data-page-node-id="RaiABmU1yWwLmoPabuALhB">不做的功能</th><th data-page-node-id="j2W9qvHKuiijx97nW5AmYe">为什么不做</th><th data-page-node-id="q4xHqb0onJPp1fbaRGTwPh">被问到怎么答</th></tr></thead>
+<tbody data-page-node-id="I8odGnMXMe12XCKzMZYUHR">
+<tr data-page-node-id="5x0kESUT6ZxxE3gNh4HGm1"><td data-page-node-id="wXgDCQofylH7k0jRN1kWTu">睡眠分期（深睡 / 浅睡 / REM）</td><td data-page-node-id="tReesZEArknGK0nBEwb8U4">需要脑电或至少心电，本项目没有任何生理电极</td><td data-page-node-id="SGq4YSIELULWd7HHwV8vBv">「分期需要脑电，我们只有压力和加速度，做不到，也不假装能做到。」</td></tr>
+<tr data-page-node-id="WWwUEhjHyvf5XKHHT4SGNm"><td data-page-node-id="J9Pp9zF7YAFsP07XaJpnAW">睡眠质量评分</td><td data-page-node-id="hX6DMehpEETIGLy3LmPFLr">没有临床基线，任何分数都是编的</td><td data-page-node-id="uqVLAabNHB9BPC0B0P2SyU">「我们只报在床时长、离床次数、体动次数这些可核对的事实，不打分。」</td></tr>
+<tr data-page-node-id="OJmSA2PDUNqvw7w07tT7si"><td data-page-node-id="2k1JFhlK5ERAIfWuBFdzE9">呼吸暂停 / 心率 / 血氧</td><td data-page-node-id="FnVg5HD3DrbD2DXX29uaQD">需要专用传感器，且属医疗范畴</td><td data-page-node-id="XJiHIboUovr2BstRrLdMSt">「不做，也不建议用这张床去判断。」</td></tr>
+<tr data-page-node-id="JuX2C78Om6R8MzNMy0A0P8"><td data-page-node-id="7r1GIaH7HhRF8P03aCfbvG">疾病诊断或健康建议</td><td data-page-node-id="I1l4CWRMscFISPQ7U57E8k">超出课程边界，有合规风险</td><td data-page-node-id="lKKvJ6wHS5ou4kh0BBx4nC">「系统只描述房间和床上发生了什么，不下医学结论。」</td></tr>
+<tr data-page-node-id="ElCiE7PNLHRS9uNbkcOENJ"><td data-page-node-id="idKrR0UMOgnECAYfwdc3tF">"改善睡眠"的因果结论</td><td data-page-node-id="v4sSSdgSybiCtY37sjTe75">样本只有几个人几晚，讲不了统计规律</td><td data-page-node-id="CyGGL1Ght1KBP2MoRkUdVt">「我们只做对照：同一人两晚，一晚开风扇一晚不开，差异可复测，但不外推。」</td></tr>
+<tr data-page-node-id="vGJ2pcmc0ru7FuVWxjsIBi"><td data-page-node-id="iFVfudQKN3jFLG6TiCRK20">AI 自由生成建议</td><td data-page-node-id="yWWHIrCqN0b8KogoRUHn5F">容易编造数值，且无法验证</td><td data-page-node-id="vcSSZxu9mgjlsaESYr6IjX">「所有文字都由模板拼接，每个数字都能在库里查到对应记录。」</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 data-page-node-id="W90h7KBuGATbLelGHTGsii"><span data-page-node-id="teM0eZVtAUA76j9QTYmwPC" class="idx">07</span>怎么用这张表验收</h2>
+
+<div data-page-node-id="6UPfmXJDfYS5y307BPzHMD" class="card good">
+<h4 data-page-node-id="lxdaYSkPbel7Im2FBesDjD">每周站会只问一句：你这周让哪几个 BF 从"看不见"变成"看得见"</h4>
+<p data-page-node-id="CvS4y0cIM7kZ2OSANyXbNt">不要问"进度到哪了"。业务功能的进度只有两种状态：<strong data-page-node-id="8DNn9zHkIq02nZp8dWbcvE">用户能在页面上看到它，或者看不到。</strong> 中间态一律不算。这样问，成员 3 也不会说"通信写了一半"——他会说"BF-21 还没通，断网后补传丢了 12 条"。</p>
+</div>
+
+<ul data-page-node-id="2A1pWD4IaV3IcQA43z3HHv" class="check">
+<li data-page-node-id="FyHDggqkFLfOGZxHqBxUdp">BF-01～04：20 次上下床，页面状态与实际一致，0 次误判</li>
+<li data-page-node-id="kcQCGOIdeBrueBsUW575GJ">BF-06～10：遮光、开风扇、开窗三种动作后，四项数值与结论都跟着变</li>
+<li data-page-node-id="H9KEJF3SeISBlesiBv64DC">BF-11～13：温度跨过 27 ℃，风扇 5 s 内启动，时间轴出现带原因的记录</li>
+<li data-page-node-id="D7V7oGHwHZ59gKmSHZPRMz">BF-14～17：断掉后端，页面 15 s 内全部转灰并标"离线"，不留任何旧值</li>
+<li data-page-node-id="uuEqCODUh3SWCrGjEx4PwF">BF-19～22：断网 3 分钟再恢复，数据条数与断网前连续，无重复无缺口</li>
+<li data-page-node-id="t3iYWYuS0uTEEzonY4VMs2">BF-23～24：页面显示的设备名与阈值，与实际烧录的配置一致</li>
+</ul>
+
+<p data-page-node-id="GZehiA6IwiXUE0heW5AxJi" class="hint" style="margin-top:22px">本表按《BearPi 睡眠环境调节与卧床行为监测系统 · 项目任务分工、采购计划与阶段验收说明》的业务范围整理，共 24 项业务功能。与"技术任务分工"（谁写 net.c、谁搭后端）是两套视角，两者配合使用：业务功能回答"做什么、谁保证能演示"，技术任务回答"怎么做、按什么顺序做"。</p>
+
+</div>
+
+
+</body></html>
