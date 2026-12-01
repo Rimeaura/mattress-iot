@@ -153,6 +153,7 @@ GET /api/v1/devices/{device_id}/latest
 | `humidity` | number \| null | 湿度（%RH）；读取异常时为 `-999.0` |
 | `light` | number \| null | 光照（lux）；读取异常时为 `-1` |
 | `env_status` | number \| null | 环境节点状态码，见 3.10 |
+| `fan_status` | number \| null | 风扇状态：0 关 / 1 开；设备未上报该属性时为 `null` |
 | `event_time` | string \| null | 平台事件时间（UTC） |
 | `received_at` | string | 后端接收时间（UTC） |
 
@@ -549,6 +550,7 @@ GET /api/v1/env/comfort
 | `items` | array | 四项判定，每项含 `key`、`label`、`value`、`unit`、`status`、`text`、`ideal` |
 | `issues` | array | 不合格项的可读描述，全部合格时为空数组 |
 | `unavailable` | array | 本帧不可用的通道名，如 `["室温"]` |
+| `fan_status` | number \| null | 风扇状态：0 关 / 1 开；未上报时为 `null` |
 | `online` | boolean | 该帧是否在 60 秒内 |
 | `event_time` / `received_at` | string \| null | 判定所依据的数据时间 |
 
@@ -738,3 +740,4 @@ export default {
 | v0.7 | 2026-12-01 | 新增 5 个业务接口：`/env/comfort`（BF-10）、`/bed/overview`（BF-14）、`/bed/timeline`（BF-16）、`/bed/out-of-bed`（BF-04）、`/bed/motion/recent`（BF-02） |
 | v0.8 | 2026-12-01 | `online` 改为按床态来源（压力板）判定，新增 `pressure_online` / `accel_online`；`current_session` 与 `bed` 新增 `stale`；静默设备的进行中区间由后台自动收口，不再出现无限增长的时长 |
 | v0.9 | 2026-12-01 | 环境节点占位值处理：历史曲线剔除 `-999.0` / `-1`；`/env/comfort` 按 `env_status` 区分「环境数据异常（2/3）」与「传感器故障（1/4）」，新增 `health`、`status_text`、`affected_sensors`、`unavailable`，通道状态新增 `invalid`；`latest` 新增 `env_health` / `env_status_text` |
+| v0.10 | 2026-12-01 | `env_readings` 增加 `fan_status` 列（旧库自动迁移，历史行为 `NULL`）；`latest`、`/env/comfort`、`bed/overview` 的 `env` 均返回 `fan_status`，未知属性的警告随之消除 |
