@@ -5,12 +5,13 @@
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
 from backend import storage
+from backend.derive import pending_transition
 
 logger = logging.getLogger("iot.api")
 
@@ -19,35 +20,137 @@ router = APIRouter(prefix="/api/v1", tags=["api"])
 # NFR-02：超过 2 个上报周期（环境 ≤ 30 s）无数据即判离线
 ONLINE_TIMEOUT_SECONDS = 60
 
+# 对外暴露的字段白名单：内部列（自增 id 等）不返回，字段集合保持稳定
+ENV_FIELDS = (
+    "device_id",
+    "temperature",
+    "humidity",
+    "light",
+    "env_status",
+    "event_time",
+    "received_at",
+)
+BED_FIELDS = (
+    "device_id",
+    "bed_state",
+    "load_presence",
+    "confidence",
+    "last_event",
+    "alert_type",
+    "sensor_status",
+    "head_shoulder_raw",
+    "head_shoulder_net",
+    "waist_hip_raw",
+    "waist_hip_net",
+    "total_net_pressure",
+    "waist_hip_ratio",
+    "last_event_sec",
+    "run_sec",
+    "accel_x",
+    "accel_y",
+    "accel_z",
+    "motion_peak_mg",
+    "motion_state",
+    "motion_count_10s",
+    "event_time",
+    "received_at",
+)
+SESSION_FIELDS = ("device_id", "start_time", "end_time", "duration_sec", "state")
+MOTION_FIELDS = (
+    "device_id",
+    "start_time",
+    "end_time",
+    "duration_sec",
+    "peak_mg",
+    "event_count",
+)
+ALERT_FIELDS = ("device_id", "start_time", "end_time", "duration_sec", "reason")
+EVENT_FIELDS = (
+    "device_id",
+    "motion_state",
+    "motion_count_10s",
+    "motion_peak_mg",
+    "event_time",
+    "received_at",
+)
+
+# BF-10 环境适宜度阈值；上限 27 ℃ 与 BF-11 的开风扇阈值衔接
+TEMP_RANGE = (18.0, 26.0)
+TEMP_HOT = 27.0
+HUMIDITY_RANGE = (40.0, 60.0)
+LIGHT_DARK_MAX = 10.0
+
 
 def _ok(data) -> dict:
     return {"code": 0, "message": "ok", "data": data}
 
 
+def _pick(record: Optional[dict], fields: tuple[str, ...]) -> Optional[dict]:
+    """按白名单裁剪字段，避免内部列与多余列泄漏到接口。"""
+    if record is None:
+        return None
+    return {field: record.get(field) for field in fields}
+
+
+def _last_event_at(*records: Optional[dict]) -> Optional[str]:
+    """取多条记录中设备侧最晚的事件时间；缺失时回退到后端接收时间。"""
+    latest_value = None
+    latest_ts = None
+    for record in records:
+        if not record:
+            continue
+        value = record.get("event_time") or record.get("received_at")
+        if not value:
+            continue
+        try:
+            parsed = _parse_ts(value)
+        except ValueError:
+            continue
+        if latest_ts is None or parsed > latest_ts:
+            latest_value, latest_ts = value, parsed
+    return latest_value
+
+
 def _parse_ts(value: str) -> datetime:
-    """解析 ISO 8601 时间文本，统一转成 UTC 时区。"""
+    """解析 ISO 8601 时间文本，统一转成 UTC 时区。
+
+    不带时区的时间按**本地时区**理解，与 `/bed/daily` 的 `date` 参数保持一致。
+    """
     text = value.strip()
     if text.endswith(("Z", "z")):
         text = text[:-1] + "+00:00"
     parsed = datetime.fromisoformat(text)
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.astimezone()
     return parsed.astimezone(timezone.utc)
 
 
-def _is_online(last_seen_at: Optional[str]) -> bool:
-    if not last_seen_at:
+def _to_query_ts(value: str) -> str:
+    """把查询参数归一成 UTC + 毫秒，与库内存储格式一致，便于按字符串比较。"""
+    return _parse_ts(value).isoformat(timespec="milliseconds")
+
+
+def _is_online(last_event_at: Optional[str]) -> bool:
+    """设备是否在线。
+
+    用设备侧事件时间判断，而不是后端接收时间：断线期间积压的消息在恢复后
+    会集中写入，接收时间很新但设备实际早已停止上报。
+    """
+    if not last_event_at:
         return False
     try:
-        last_seen = _parse_ts(last_seen_at)
+        last_event = _parse_ts(last_event_at)
     except ValueError:
-        logger.warning("无法解析上报时间: %r", last_seen_at)
+        logger.warning("无法解析上报时间: %r", last_event_at)
         return False
-    return (datetime.now(timezone.utc) - last_seen).total_seconds() <= ONLINE_TIMEOUT_SECONDS
+    return (datetime.now(timezone.utc) - last_event).total_seconds() <= ONLINE_TIMEOUT_SECONDS
 
 
-def _validate_time_range(start: Optional[str], end: Optional[str]) -> None:
-    parsed = {}
+def _normalized_range(
+    start: Optional[str], end: Optional[str]
+) -> tuple[Optional[str], Optional[str]]:
+    """校验时间范围并归一成 UTC ISO 8601，供 SQL 直接比较。"""
+    parsed: dict[str, datetime] = {}
     for name, value in (("start", start), ("end", end)):
         if value is None:
             continue
@@ -57,6 +160,121 @@ def _validate_time_range(start: Optional[str], end: Optional[str]) -> None:
             raise HTTPException(status_code=400, detail=f"{name} 不是合法的 ISO 8601 时间: {value}")
     if len(parsed) == 2 and parsed["start"] > parsed["end"]:
         raise HTTPException(status_code=400, detail="start 不能晚于 end")
+    return (
+        parsed["start"].isoformat(timespec="milliseconds") if "start" in parsed else None,
+        parsed["end"].isoformat(timespec="milliseconds") if "end" in parsed else None,
+    )
+
+
+def _ensure_device(device_id: str) -> None:
+    """设备从未上报过时统一返回 404，避免前端把“无数据”当成“全 0”。"""
+    if not storage.device_exists(device_id):
+        raise HTTPException(status_code=404, detail=f"设备 {device_id} 不存在或从未上报")
+
+
+def _comfort_item(key, label, value, unit, status, text, ideal) -> dict:
+    return {
+        "key": key,
+        "label": label,
+        "value": value,
+        "unit": unit,
+        "status": status,
+        "text": text,
+        "ideal": ideal,
+    }
+
+
+def _judge_temperature(value) -> dict:
+    low, high = TEMP_RANGE
+    ideal = f"{low:g}–{high:g} ℃"
+    if value is None:
+        return _comfort_item("temperature", "室温", None, "℃", "unknown", "未上报", ideal)
+    if value < low:
+        return _comfort_item("temperature", "室温", value, "℃", "warn", "偏冷", ideal)
+    if value <= high:
+        return _comfort_item("temperature", "室温", value, "℃", "good", "适宜", ideal)
+    if value <= TEMP_HOT:
+        return _comfort_item("temperature", "室温", value, "℃", "warn", "略热", ideal)
+    return _comfort_item("temperature", "室温", value, "℃", "bad", "偏热", ideal)
+
+
+def _judge_humidity(value) -> dict:
+    low, high = HUMIDITY_RANGE
+    ideal = f"{low:g}–{high:g} %RH"
+    if value is None:
+        return _comfort_item("humidity", "湿度", None, "%RH", "unknown", "未上报", ideal)
+    if value < low:
+        return _comfort_item("humidity", "湿度", value, "%RH", "warn", "偏干", ideal)
+    if value > high:
+        return _comfort_item("humidity", "湿度", value, "%RH", "warn", "偏湿", ideal)
+    return _comfort_item("humidity", "湿度", value, "%RH", "good", "适宜", ideal)
+
+
+def _judge_light(value) -> dict:
+    ideal = f"≤{LIGHT_DARK_MAX:g} lux"
+    if value is None:
+        return _comfort_item("light", "光照", None, "lux", "unknown", "未上报", ideal)
+    if value <= LIGHT_DARK_MAX:
+        return _comfort_item("light", "光照", value, "lux", "good", "暗，利于入睡", ideal)
+    return _comfort_item("light", "光照", value, "lux", "warn", "偏亮", ideal)
+
+
+def _co2_item() -> dict:
+    # MH-Z19C 未接入，按 BF-09 要求显示“未启用”，不显示 0
+    return _comfort_item("co2", "CO₂", None, "ppm", "unknown", "未启用", f"≤1000 ppm")
+
+
+def _comfort(record: Optional[dict]) -> dict:
+    """BF-10 环境适宜度：四项逐项判定 + 一句结论 + 不合格项。"""
+    items = [
+        _judge_temperature(record.get("temperature") if record else None),
+        _judge_humidity(record.get("humidity") if record else None),
+        _judge_light(record.get("light") if record else None),
+        _co2_item(),
+    ]
+    issues = [
+        f"{item['label']} {item['value']:g} {item['unit']} {item['text']}（建议 {item['ideal']}）"
+        for item in items
+        if item["status"] in ("warn", "bad")
+    ]
+    statuses = {item["status"] for item in items}
+    if "bad" in statuses:
+        level = "bad"
+        summary = "现在不建议就睡：" + "、".join(issues)
+    elif "warn" in statuses:
+        level = "warn"
+        summary = "基本可以睡，但" + "、".join(issues)
+    elif "good" in statuses:
+        level = "good"
+        summary = "现在可以睡"
+    else:
+        level = "unknown"
+        summary = "数据不足，无法判定"
+    return {"level": level, "summary": summary, "items": items, "issues": issues}
+
+
+def _range_or_last_day(
+    start: Optional[str], end: Optional[str]
+) -> tuple[str, str]:
+    """缺省取最近 24 小时，避免整库扫描。"""
+    if start or end:
+        start, end = _normalized_range(start, end)
+        now = datetime.now(timezone.utc)
+        return (
+            start or (now - timedelta(days=1)).isoformat(timespec="milliseconds"),
+            end or now.isoformat(timespec="milliseconds"),
+        )
+    now = datetime.now(timezone.utc)
+    return (
+        (now - timedelta(days=1)).isoformat(timespec="milliseconds"),
+        now.isoformat(timespec="milliseconds"),
+    )
+
+
+def _duration_sec(start_time: str, end_time: Optional[str]) -> int:
+    begun = _parse_ts(start_time)
+    finished = _parse_ts(end_time) if end_time else datetime.now(timezone.utc)
+    return max(0, int((finished - begun).total_seconds()))
 
 
 def _downsample(rows: list[dict], points: int) -> list[dict]:
@@ -92,8 +310,9 @@ def list_devices():
             {
                 "device_id": item["device_id"],
                 "device_type": device_type,
-                "online": _is_online(item["last_seen_at"]),
-                "last_seen_at": item["last_seen_at"],
+                "online": _is_online(item["last_event_at"]),
+                "last_event_at": item["last_event_at"],
+                "last_received_at": item["last_received_at"],
             }
         )
     return _ok(devices)
@@ -106,16 +325,18 @@ def latest_data(device_id: str):
     bed = storage.query_latest(device_id, "bed_monitor_readings")
     if env is None and bed is None:
         raise HTTPException(status_code=404, detail=f"设备 {device_id} 无上报数据")
-    last_seen_at = max(
+    last_event_at = _last_event_at(env, bed)
+    last_received_at = max(
         record["received_at"] for record in (env, bed) if record is not None
     )
     return _ok(
         {
             "device_id": device_id,
-            "online": _is_online(last_seen_at),
-            "last_seen_at": last_seen_at,
-            "env": env,
-            "bed": bed,
+            "online": _is_online(last_event_at),
+            "last_event_at": last_event_at,
+            "last_received_at": last_received_at,
+            "env": _pick(env, ENV_FIELDS),
+            "bed": _pick(bed, BED_FIELDS),
         }
     )
 
@@ -136,7 +357,8 @@ def history(
             detail=f"不支持的 metric: {metric}，可选: {', '.join(sorted(storage.METRICS))}",
         )
     table, column, unit = spec
-    _validate_time_range(start, end)
+    _ensure_device(device_id)
+    start, end = _normalized_range(start, end)
     rows = storage.query_history(device_id, table, column, start, end)
     return _ok(
         {
@@ -159,19 +381,185 @@ def bed_state(device_id: Optional[str] = Query(None, description="设备 ID，�
     pressure = storage.query_latest_bed(device_id, "bed_state")
     accel = storage.query_latest_bed(device_id, "accel_x")
     if pressure is None and accel is None:
+        if device_id:
+            _ensure_device(device_id)
         raise HTTPException(status_code=404, detail="无床体数据")
     records = [record for record in (pressure, accel) if record is not None]
-    last_seen_at = max(record["received_at"] for record in records)
+    last_event_at = _last_event_at(*records)
+    last_received_at = max(record["received_at"] for record in records)
+    resolved_id = device_id or (pressure["device_id"] if pressure else accel["device_id"])
+
+    current_session = None
+    session = storage.query_latest_session(resolved_id)
+    if session is not None:
+        started = _parse_ts(session["start_time"])
+        ended = _parse_ts(session["end_time"]) if session["end_time"] else None
+        now = datetime.now(timezone.utc)
+        if ended is None or (now - ended).total_seconds() <= ONLINE_TIMEOUT_SECONDS:
+            current_session = {
+                "start_time": session["start_time"],
+                "state": session["state"],
+                "duration_sec": max(0, int((now - started).total_seconds())),
+            }
+
+    pending = pending_transition(
+        resolved_id, current_session["state"] if current_session else None
+    )
+
     return _ok(
         {
-            "device_id": device_id or records[0]["device_id"],
+            "device_id": resolved_id,
             "bed_state": pressure["bed_state"] if pressure else None,
-            "online": _is_online(last_seen_at),
-            "last_seen_at": last_seen_at,
-            "pressure": pressure,
-            "accel": accel,
+            "online": _is_online(last_event_at),
+            "last_event_at": last_event_at,
+            "last_received_at": last_received_at,
+            "pressure": _pick(pressure, BED_FIELDS),
+            "accel": _pick(accel, BED_FIELDS),
+            "current_session": current_session,
+            "pending": pending,
         }
     )
+
+
+def _in_bed_seconds(spans: list[tuple[str, Optional[str], Optional[str]]]) -> int:
+    """把状态区间折算成在床总秒数，进行中的区间算到当前时刻。
+
+    这是全量聚合，不受 limit 分页影响；``OUT_BED`` 区间不计入。
+    """
+    now = datetime.now(timezone.utc)
+    total = 0.0
+    for start_time, end_time, state in spans:
+        if (state or "").strip().upper() == "OUT_BED":
+            continue
+        begun = _parse_ts(start_time)
+        finished = _parse_ts(end_time) if end_time else now
+        if finished > begun:
+            total += (finished - begun).total_seconds()
+    return int(total)
+
+
+@router.get("/bed/sessions")
+def bed_sessions(
+    device_id: Optional[str] = Query(None, description="设备 ID，缺省查全部设备"),
+    start: Optional[str] = Query(None, description="起始时间 ISO 8601"),
+    end: Optional[str] = Query(None, description="结束时间 ISO 8601"),
+    limit: int = Query(200, ge=1, le=1000),
+    offset: int = Query(0, ge=0, description="分页偏移"),
+):
+    """在床状态区间（由原始 bed_state 加工，已做防抖与断档截断）。"""
+    if device_id:
+        _ensure_device(device_id)
+    start, end = _normalized_range(start, end)
+    total, items = storage.query_derived_events(
+        device_id, "BED_SESSION", start, end, limit, offset
+    )
+    now = datetime.now(timezone.utc)
+    for item in items:
+        if item["end_time"] is None:
+            item["duration_sec"] = max(
+                0, int((now - _parse_ts(item["start_time"])).total_seconds())
+            )
+    in_bed_sec = _in_bed_seconds(
+        storage.bed_event_spans(device_id, "BED_SESSION", start, end)
+    )
+    return _ok(
+        {
+            "total": total,
+            "in_bed_sec": in_bed_sec,
+            "items": [_pick(item, SESSION_FIELDS) for item in items],
+        }
+    )
+
+
+@router.get("/bed/motion")
+def bed_motion(
+    device_id: Optional[str] = Query(None, description="设备 ID，缺省查全部设备"),
+    start: Optional[str] = Query(None, description="起始时间 ISO 8601"),
+    end: Optional[str] = Query(None, description="结束时间 ISO 8601"),
+    limit: int = Query(200, ge=1, le=1000),
+    offset: int = Query(0, ge=0, description="分页偏移"),
+):
+    """体动片段（相邻 MOVING 已按 5 秒间隔合并为一次动作）。"""
+    if device_id:
+        _ensure_device(device_id)
+    start, end = _normalized_range(start, end)
+    total, items = storage.query_derived_events(
+        device_id, "MOTION_SEGMENT", start, end, limit, offset
+    )
+    now = datetime.now(timezone.utc)
+    for item in items:
+        if item["end_time"] is None:
+            item["duration_sec"] = max(
+                0, int((now - _parse_ts(item["start_time"])).total_seconds())
+            )
+    return _ok(
+        {
+            "total": total,
+            "motion_peak_mg": storage.bed_event_peak_mg(
+                device_id, "MOTION_SEGMENT", start, end
+            ),
+            "items": [_pick(item, MOTION_FIELDS) for item in items],
+        }
+    )
+
+
+@router.get("/bed/alerts")
+def bed_alerts(
+    device_id: Optional[str] = Query(None, description="设备 ID，缺省查全部设备"),
+    start: Optional[str] = Query(None, description="起始时间 ISO 8601"),
+    end: Optional[str] = Query(None, description="结束时间 ISO 8601"),
+    limit: int = Query(200, ge=1, le=1000),
+    offset: int = Query(0, ge=0, description="分页偏移"),
+):
+    """告警区间（相同原因间隔 ≤10 秒已合并为一段）。"""
+    if device_id:
+        _ensure_device(device_id)
+    start, end = _normalized_range(start, end)
+    total, items = storage.query_derived_events(
+        device_id, "ALERT", start, end, limit, offset
+    )
+    now = datetime.now(timezone.utc)
+    for item in items:
+        if item["end_time"] is None:
+            item["duration_sec"] = max(
+                0, int((now - _parse_ts(item["start_time"])).total_seconds())
+            )
+    return _ok(
+        {
+            "total": total,
+            "items": [_pick(item, ALERT_FIELDS) for item in items],
+        }
+    )
+
+
+@router.get("/bed/daily")
+def bed_daily(
+    device_id: str = Query(..., description="设备 ID"),
+    date: Optional[str] = Query(None, description="自然日 YYYY-MM-DD，缺省今天"),
+):
+    """按自然日汇总在床时长、离床次数、体动与告警。"""
+    local_tz = datetime.now().astimezone().tzinfo
+    if date:
+        try:
+            day = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=local_tz)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail=f"date 不是合法的 YYYY-MM-DD: {date}"
+            )
+    else:
+        now = datetime.now(local_tz)
+        day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    end = day + timedelta(days=1)
+    _ensure_device(device_id)
+    summary = storage.bed_daily_summary(
+        device_id,
+        day.astimezone(timezone.utc).isoformat(timespec="milliseconds"),
+        end.astimezone(timezone.utc).isoformat(timespec="milliseconds"),
+    )
+    # 回显按本地时区给出的自然日边界，便于前端直接展示
+    summary["start"] = day.isoformat()
+    summary["end"] = end.isoformat()
+    return _ok(summary)
 
 
 @router.get("/bed/events")
@@ -180,8 +568,277 @@ def bed_events(
     start: Optional[str] = Query(None, description="起始时间 ISO 8601"),
     end: Optional[str] = Query(None, description="结束时间 ISO 8601"),
     limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0, description="分页偏移"),
 ):
     """体动事件记录（FR-02）。"""
-    _validate_time_range(start, end)
-    total, items = storage.query_bed_events(device_id, start, end, limit)
-    return _ok({"total": total, "items": items})
+    if device_id:
+        _ensure_device(device_id)
+    start, end = _normalized_range(start, end)
+    total, items = storage.query_bed_events(device_id, start, end, limit, offset)
+    return _ok(
+        {
+            "total": total,
+            "items": [_pick(item, EVENT_FIELDS) for item in items],
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
+# 看板与时间轴（BF-10 / BF-14 / BF-16 / BF-04 / BF-02）
+# ---------------------------------------------------------------------------
+
+
+@router.get("/env/comfort")
+def env_comfort(device_id: str = Query(..., description="环境设备 ID")):
+    """环境适宜度判定（BF-10）。"""
+    _ensure_device(device_id)
+    record = storage.query_latest(device_id, "env_readings")
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"设备 {device_id} 无环境数据")
+    result = _comfort(record)
+    result.update(
+        {
+            "device_id": device_id,
+            "online": _is_online(record.get("event_time") or record.get("received_at")),
+            "event_time": record.get("event_time"),
+            "received_at": record.get("received_at"),
+        }
+    )
+    return _ok(result)
+
+
+@router.get("/bed/overview")
+def bed_overview(
+    device_id: Optional[str] = Query(None, description="床体设备 ID，缺省取最近上报"),
+    env_device_id: Optional[str] = Query(
+        None, description="环境设备 ID，缺省取最近上报的环境设备"
+    ),
+):
+    """首页一屏所需数据（BF-14）：床态与时长、环境与适宜度、在线、当前告警。"""
+    pressure = storage.query_latest_bed(device_id, "bed_state")
+    accel = storage.query_latest_bed(device_id, "accel_x")
+    if pressure is None and accel is None:
+        if device_id:
+            _ensure_device(device_id)
+        raise HTTPException(status_code=404, detail="无床体数据")
+    bed_records = [record for record in (pressure, accel) if record is not None]
+    resolved_id = device_id or (
+        pressure["device_id"] if pressure else accel["device_id"]
+    )
+
+    session = storage.query_latest_session(resolved_id)
+    bed = {
+        "state": pressure["bed_state"] if pressure else None,
+        "confirmed_state": None,
+        "start_time": None,
+        "duration_sec": None,
+    }
+    if session is not None:
+        ended = _parse_ts(session["end_time"]) if session["end_time"] else None
+        fresh = ended is None or (
+            datetime.now(timezone.utc) - ended
+        ).total_seconds() <= ONLINE_TIMEOUT_SECONDS
+        if fresh:
+            bed.update(
+                {
+                    "confirmed_state": session["state"],
+                    "start_time": session["start_time"],
+                    "duration_sec": _duration_sec(session["start_time"], None),
+                }
+            )
+    bed["pending"] = pending_transition(
+        resolved_id, session["state"] if session is not None else None
+    )
+
+    alert = None
+    _, alert_rows = storage.query_derived_events(resolved_id, "ALERT", None, None, 1)
+    if alert_rows:
+        row = alert_rows[0]
+        active = row["end_time"] is None or (
+            datetime.now(timezone.utc) - _parse_ts(row["end_time"])
+        ).total_seconds() <= ONLINE_TIMEOUT_SECONDS
+        alert = {
+            "active": active,
+            "reason": row["reason"],
+            "start_time": row["start_time"],
+            "duration_sec": _duration_sec(row["start_time"], None if active else row["end_time"]),
+        }
+
+    env_device = env_device_id
+    if env_device is None:
+        for item in storage.query_devices():
+            if item["has_env"]:
+                env_device = item["device_id"]
+                break
+    env = None
+    env_record = None
+    if env_device:
+        env_record = storage.query_latest(env_device, "env_readings")
+        if env_record is not None:
+            env = {
+                "device_id": env_device,
+                "temperature": env_record.get("temperature"),
+                "humidity": env_record.get("humidity"),
+                "light": env_record.get("light"),
+                "env_status": env_record.get("env_status"),
+                "event_time": env_record.get("event_time"),
+                "received_at": env_record.get("received_at"),
+                "online": _is_online(
+                    env_record.get("event_time") or env_record.get("received_at")
+                ),
+                "comfort": _comfort(env_record),
+            }
+
+    records = bed_records + ([env_record] if env else [])
+    return _ok(
+        {
+            "device_id": resolved_id,
+            "bed_group": storage.bed_group(resolved_id),
+            "bed": bed,
+            "env": env,
+            "alert": alert,
+            "online": _is_online(_last_event_at(*bed_records)),
+            "last_event_at": _last_event_at(*bed_records),
+            "last_received_at": max(record["received_at"] for record in records),
+        }
+    )
+
+
+def _timeline_item(kind: str, row: dict, state: Optional[str] = None) -> dict:
+    return {
+        "type": kind,
+        "time": row["start_time"],
+        "end_time": row["end_time"],
+        "duration_sec": _duration_sec(row["start_time"], row["end_time"]),
+        "device_id": row["device_id"],
+        "state": state,
+        "peak_mg": row.get("peak_mg"),
+        "event_count": row.get("event_count"),
+        "reason": row.get("reason"),
+    }
+
+
+@router.get("/bed/timeline")
+def bed_timeline(
+    device_id: Optional[str] = Query(None, description="床体设备 ID，缺省查全部设备"),
+    start: Optional[str] = Query(None, description="起始时间，缺省 24 小时前"),
+    end: Optional[str] = Query(None, description="结束时间，缺省当前"),
+    limit: int = Query(200, ge=1, le=1000, description="最多返回最近多少条"),
+):
+    """事件时间轴（BF-16）：上下床、体动片段、告警按时间排成一条线。"""
+    if device_id:
+        _ensure_device(device_id)
+    start, end = _range_or_last_day(start, end)
+    group = storage.bed_group(device_id) if device_id else None
+    sessions = storage.bed_event_list("BED_SESSION", start, end, group=group)
+    motions = storage.bed_event_list("MOTION_SEGMENT", start, end, group=group)
+    alerts = storage.bed_event_list("ALERT", start, end, group=group)
+
+    events = [
+        _timeline_item(
+            "BED_OUT" if (row.get("state") or "").upper() == "OUT_BED" else "BED_IN",
+            row,
+            state=row.get("state"),
+        )
+        for row in sessions
+    ]
+    events += [_timeline_item("MOTION", row) for row in motions]
+    events += [_timeline_item("ALERT", row) for row in alerts]
+    events.sort(key=lambda item: (item["time"], item["type"]))
+
+    total = len(events)
+    if total > limit:
+        events = events[-limit:]
+    return _ok({"total": total, "start": start, "end": end, "items": events})
+
+
+@router.get("/bed/out-of-bed")
+def bed_out_of_bed(
+    device_id: Optional[str] = Query(None, description="床体设备 ID，缺省查全部设备"),
+    start: Optional[str] = Query(None, description="起始时间，缺省 24 小时前"),
+    end: Optional[str] = Query(None, description="结束时间，缺省当前"),
+    limit: int = Query(200, ge=1, le=1000),
+    offset: int = Query(0, ge=0, description="分页偏移"),
+):
+    """离床记录（BF-04）：每次离床的起止时刻与时长，按时间正序。"""
+    if device_id:
+        _ensure_device(device_id)
+    start, end = _range_or_last_day(start, end)
+    group = storage.bed_group(device_id) if device_id else None
+    # 不传 end 是为了让 23:58 离床、次日 00:05 回床的记录能配对
+    sessions = storage.bed_event_list("BED_SESSION", start, None, group=group)
+
+    items = []
+    for index, row in enumerate(sessions):
+        if (row.get("state") or "").upper() != "OUT_BED":
+            continue
+        left_at = row["start_time"]
+        if left_at > end:
+            break
+        returned_at = (
+            sessions[index + 1]["start_time"] if index + 1 < len(sessions) else None
+        )
+        items.append(
+            {
+                "device_id": row["device_id"],
+                "left_at": left_at,
+                "returned_at": returned_at,
+                "duration_sec": _duration_sec(left_at, returned_at),
+                "ongoing": returned_at is None,
+            }
+        )
+
+    total = len(items)
+    return _ok({"total": total, "items": items[offset : offset + limit]})
+
+
+@router.get("/bed/motion/recent")
+def bed_motion_recent(
+    device_id: Optional[str] = Query(None, description="床体设备 ID，缺省查全部设备"),
+    minutes: int = Query(10, ge=1, le=1440, description="回看多少分钟"),
+    bucket_sec: int = Query(60, ge=10, le=3600, description="分桶粒度（秒）"),
+):
+    """近 N 分钟体动分桶（BF-02），可直接用于柱状条。"""
+    if device_id:
+        _ensure_device(device_id)
+    end_dt = datetime.now(timezone.utc)
+    start_dt = end_dt - timedelta(minutes=minutes)
+    group = storage.bed_group(device_id) if device_id else None
+    segments = storage.bed_event_list(
+        "MOTION_SEGMENT",
+        start_dt.isoformat(timespec="milliseconds"),
+        end_dt.isoformat(timespec="milliseconds"),
+        group=group,
+    )
+
+    base = int(start_dt.timestamp())
+    count = int((end_dt.timestamp() - base) // bucket_sec) + 1
+    buckets = [
+        {
+            "time": datetime.fromtimestamp(base + index * bucket_sec, tz=timezone.utc).isoformat(
+                timespec="seconds"
+            ),
+            "count": 0,
+            "peak_mg": None,
+        }
+        for index in range(count)
+    ]
+    for row in segments:
+        index = int((_parse_ts(row["start_time"]).timestamp() - base) // bucket_sec)
+        index = min(max(index, 0), count - 1)
+        bucket = buckets[index]
+        bucket["count"] += 1
+        peak = row.get("peak_mg")
+        if peak is not None:
+            bucket["peak_mg"] = peak if bucket["peak_mg"] is None else max(bucket["peak_mg"], peak)
+
+    return _ok(
+        {
+            "device_id": device_id,
+            "minutes": minutes,
+            "bucket_sec": bucket_sec,
+            "total_segments": len(segments),
+            "per_minute": round(len(segments) / minutes, 2),
+            "buckets": buckets,
+        }
+    )

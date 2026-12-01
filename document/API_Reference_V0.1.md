@@ -2,8 +2,8 @@
 
 | 项目 | 内容 |
 |------|------|
-| 文档版本 | v0.2 |
-| 编写日期 | 2026-11-21 |
+| 文档版本 | v0.3 |
+| 编写日期 | 2026-11-26 |
 | 编写人 | 成员4（后端） |
 | 适用范围 | 网页端查询后端数据、展示实时状态与历史曲线 |
 | 实现位置 | `src/backend/routers/api.py` |
@@ -39,10 +39,27 @@
 | GET | `/api/v1/devices` | 设备列表与在线状态 |
 | GET | `/api/v1/devices/{device_id}/latest` | 设备最新环境数据与床体数据 |
 | GET | `/api/v1/devices/{device_id}/history` | 单指标历史曲线（降采样） |
-| GET | `/api/v1/bed/state` | 当前床位状态 |
-| GET | `/api/v1/bed/events` | 体动事件列表 |
+| GET | `/api/v1/env/comfort` | 环境适宜度判定 |
+| GET | `/api/v1/bed/state` | 当前床位状态与最新一帧 |
+| GET | `/api/v1/bed/overview` | 首页一屏：床态、环境、告警、在线 |
+| GET | `/api/v1/bed/sessions` | 加工后的在床状态区间 |
+| GET | `/api/v1/bed/motion` | 合并后的体动片段 |
+| GET | `/api/v1/bed/motion/recent` | 近 N 分钟体动分桶（柱状条） |
+| GET | `/api/v1/bed/out-of-bed` | 离床记录（起止时刻与时长） |
+| GET | `/api/v1/bed/timeline` | 事件时间轴 |
+| GET | `/api/v1/bed/alerts` | 加工后的告警区间 |
+| GET | `/api/v1/bed/daily` | 按自然日汇总 |
+| GET | `/api/v1/bed/events` | 原始体动上报记录 |
 
 > 规则配置（`/rules`）与控制记录（`/control-records`）接口已从后端移除，当前不可用。
+
+### 时间参数约定
+
+- 所有 `start` / `end` 接受 ISO 8601，**不带时区时按本地时区理解**，返回前统一转成 UTC 比较。
+- `/bed/daily` 的 `date` 按本地自然日计算，响应里的 `start` / `end` 回显本地零点边界。
+- 两种写法指向同一天时结果完全一致，例如 `date=2026-12-01` 与 `start=2026-12-01T00:00:00&end=2026-12-01T23:59:59`。
+- `event_time`、`received_at` 以及所有派生区间时间都以 **UTC** 存储和返回（`+00:00`）。
+- 设备从未上报过时，带 `device_id` 的接口统一返回 **404**，不会返回全 0。
 
 ---
 
@@ -62,8 +79,11 @@ GET /api/v1/devices
 |------|------|------|
 | `device_id` | string | 设备 ID，如 `bed-pressure`、`bed-accel`、`env-01` |
 | `device_type` | string | `env`（环境）/ `bed`（床体）/ `combined`（两者都有） |
-| `online` | boolean | 是否有 60 秒内的上报 |
-| `last_seen_at` | string | 最后一次上报时间 |
+| `online` | boolean | 设备最新**事件时间**是否在 60 秒内 |
+| `last_event_at` | string | 设备侧最后一次上报的事件时间（UTC，`...Z`）；缺失时回退接收时间 |
+| `last_received_at` | string | 后端最后一次收到该设备消息的时间（UTC） |
+
+> 在线判定用 `last_event_at` 而不是 `last_received_at`：断线期间消息会积压，恢复后集中写入，此时接收时间很新但设备实际早已停止上报。
 
 **示例**
 
@@ -76,19 +96,22 @@ GET /api/v1/devices
       "device_id": "bed-pressure",
       "device_type": "bed",
       "online": true,
-      "last_seen_at": "2026-11-21T20:45:49.451+08:00"
+      "last_event_at": "2026-11-21T12:45:49Z",
+      "last_received_at": "2026-11-21T20:45:49.451+08:00"
     },
     {
       "device_id": "bed-accel",
       "device_type": "bed",
       "online": true,
-      "last_seen_at": "2026-11-21T20:45:49.960+08:00"
+      "last_event_at": "2026-11-21T12:45:49Z",
+      "last_received_at": "2026-11-21T20:45:49.960+08:00"
     },
     {
       "device_id": "env-01",
       "device_type": "env",
       "online": false,
-      "last_seen_at": "2026-11-21T20:40:10.120+08:00"
+      "last_event_at": "2026-11-21T09:40:10Z",
+      "last_received_at": "2026-11-21T20:40:10.120+08:00"
     }
   ]
 }
@@ -113,8 +136,9 @@ GET /api/v1/devices/{device_id}/latest
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `device_id` | string | 设备 ID |
-| `online` | boolean | 在线状态 |
-| `last_seen_at` | string | 该设备最后一次上报时间 |
+| `online` | boolean | 在线状态（按 `last_event_at` 判定） |
+| `last_event_at` | string | 该设备最后一次上报的事件时间（UTC） |
+| `last_received_at` | string | 后端最后一次收到该设备消息的时间 |
 | `env` | object \| null | 最新环境数据；床体设备为 `null` |
 | `bed` | object \| null | 最新床体数据；环境设备为 `null` |
 
@@ -127,8 +151,8 @@ GET /api/v1/devices/{device_id}/latest
 | `humidity` | number \| null | 湿度（%RH） |
 | `light` | number \| null | 光照（lux） |
 | `env_status` | number \| null | 环境节点状态 |
-| `event_time` | string \| null | 平台事件时间 |
-| `received_at` | string | 后端接收时间 |
+| `event_time` | string \| null | 平台事件时间（UTC） |
+| `received_at` | string | 后端接收时间（UTC） |
 
 `bed` 对象字段（两台设备共用同一结构，未上报的字段为 `null`）：
 
@@ -153,8 +177,8 @@ GET /api/v1/devices/{device_id}/latest
 | `motion_peak_mg` | number \| null | 近 10 秒运动峰值，单位 0.001g，仅加速度板有值 |
 | `motion_state` | string \| null | `STILL` / `MOVING`，仅加速度板有值 |
 | `motion_count_10s` | number \| null | 近 10 秒体动次数，仅加速度板有值 |
-| `event_time` | string \| null | 平台事件时间，已统一为带时区的 ISO 8601 |
-| `received_at` | string | 后端接收时间 |
+| `event_time` | string \| null | 平台事件时间，已统一为 UTC 的 ISO 8601 |
+| `received_at` | string | 后端接收时间（UTC） |
 
 **错误**：设备在两张表中都没有数据时返回 404。
 
@@ -254,10 +278,15 @@ GET /api/v1/bed/state
 |------|------|------|
 | `device_id` | string | 设备 ID，缺省时取压力板设备 |
 | `bed_state` | string \| null | 压力板上报的床位主状态原值：`OUT_BED` / `IN_BED_UNKNOWN` / `LYING` / `SITTING` / `UNKNOWN` |
-| `online` | boolean | 在线状态，按较新一侧的接收时间判断 |
-| `last_seen_at` | string | 较新一侧的最后上报时间 |
+| `online` | boolean | 在线状态，按两侧中较新的**事件时间**判断 |
+| `last_event_at` | string | 两侧中较新的事件时间（UTC） |
+| `last_received_at` | string | 两侧中较新的后端接收时间 |
 | `pressure` | object \| null | 压力板最新一帧，无数据时为 `null` |
 | `accel` | object \| null | 加速度板最新一帧，无数据时为 `null` |
+| `current_session` | object \| null | 最近一段状态区间，60 秒内仍有效；字段为 `start_time`、`state`、`duration_sec` |
+| `pending` | object \| null | 尚未成型的候选状态；字段为 `state`、`since`、`elapsed_sec`、`required_sec`、`confirm_at` |
+
+`pending` 只在“最新原始 `bed_state` 与已确认的 `current_session.state` 不一致”时出现，是**读接口临时计算**的结果，不会写入 `bed_event`。`elapsed_sec ≥ required_sec` 表示门槛已满足、等待下一轮派生落库；如果候选随后被判定为抖动，该字段会在下一次查询时自然消失。
 
 `pressure` 与 `accel` 的字段与 3.2 的 `bed` 对象一致，各自只填充本设备的字段，另一侧字段为 `null`。
 
@@ -271,7 +300,8 @@ GET /api/v1/bed/state
     "device_id": "bed-pressure",
     "bed_state": "IN_BED_UNKNOWN",
     "online": true,
-    "last_seen_at": "2026-11-24T21:04:29.053+08:00",
+    "last_event_at": "2026-11-24T13:10:14Z",
+    "last_received_at": "2026-11-24T21:04:29.053+08:00",
     "pressure": {
       "device_id": "bed-pressure",
       "bed_state": "IN_BED_UNKNOWN",
@@ -323,6 +353,7 @@ GET /api/v1/bed/events
 | `start` | query | 否 | 起始时间，ISO 8601 |
 | `end` | query | 否 | 结束时间，ISO 8601 |
 | `limit` | query | 否 | 返回条数，1–500，默认 50 |
+| `offset` | query | 否 | ≥0，默认 0；配合 `total` 翻页 |
 
 **响应 `data`**：
 
@@ -335,13 +366,12 @@ GET /api/v1/bed/events
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `id` | number | 记录 ID |
 | `device_id` | string | 设备 ID |
 | `motion_state` | string | 固定为 `MOVING` |
 | `motion_count_10s` | number \| null | 近 10 秒体动次数 |
 | `motion_peak_mg` | number \| null | 近 10 秒运动峰值，单位 0.001g |
-| `event_time` | string \| null | 平台事件时间 |
-| `received_at` | string | 后端接收时间 |
+| `event_time` | string \| null | 平台事件时间（UTC） |
+| `received_at` | string | 后端接收时间（UTC） |
 
 **示例**
 
@@ -366,7 +396,259 @@ GET /api/v1/bed/events
 }
 ```
 
-> 当前事件按单条 `motion_state = MOVING` 的上报记录返回，同一段持续运动会生成多条；暂未做片段合并（见 Known Issues Q-17）。
+> 当前事件按单条 `motion_state = MOVING` 的上报记录返回，同一段持续运动会生成多条；需要"一次完整动作"请使用 3.7 的 `/bed/motion`。
+
+---
+
+### 3.6 获取在床状态区间
+
+```
+GET /api/v1/bed/sessions
+```
+
+由原始 `bed_state` 加工：进入在床需持续 5 秒、离床需持续 10 秒、在床内状态切换需持续 5 秒；超过 60 秒无数据会在最后一个采样点截断。
+
+| 参数 | 位置 | 必填 | 说明 |
+|------|------|------|------|
+| `device_id` | query | 否 | 不传时查全部设备 |
+| `start` / `end` | query | 否 | ISO 8601 时间范围 |
+| `limit` | query | 否 | 1–1000，默认 200 |
+| `offset` | query | 否 | ≥0，默认 0；配合 `total` 翻页 |
+
+**响应 `data`**：`total`（匹配区间总数）、`in_bed_sec`（**全量**在床秒数，不受 `limit` 影响）、`items`（按开始时间倒序）。
+
+`items` 单项字段：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `device_id` | string | 设备 ID |
+| `start_time` | string | 区间开始 |
+| `end_time` | string \| null | 区间结束；`null` 表示仍在进行 |
+| `duration_sec` | number | 区间时长（秒）；进行中的按当前时间实时计算 |
+| `state` | string | `OUT_BED` / `LYING` / `SITTING` / `IN_BED_UNKNOWN` / `UNKNOWN` |
+
+> `in_bed_sec` 与 `/bed/daily` 同口径：所有非 `OUT_BED` 区间时长之和，进行中的区间算到当前时刻。它是对查询范围内的**全部**区间求和，即使 `items` 被 `limit` 截断也不受影响。离床次数 = `OUT_BED` 区间数量。
+
+---
+
+### 3.7 获取体动片段
+
+```
+GET /api/v1/bed/motion
+```
+
+相邻 `MOVING` 采样间隔 ≤5 秒会合并为一次动作。
+
+参数同 3.6。**响应 `data`**：`total`、`motion_peak_mg`（查询范围内**全量**最大峰值，不受 `limit` 影响）、`items`。
+
+`items` 单项字段：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `device_id` | string | 设备 ID |
+| `start_time` / `end_time` | string \| null | 片段起止，`end_time` 为 `null` 表示仍在进行 |
+| `duration_sec` | number | 片段时长（秒） |
+| `peak_mg` | number \| null | 片段内运动峰值，单位 0.001g |
+| `event_count` | number | 片段包含的 MOVING 采样条数 |
+
+---
+
+### 3.8 按自然日汇总
+
+```
+GET /api/v1/bed/daily
+```
+
+| 参数 | 位置 | 必填 | 说明 |
+|------|------|------|------|
+| `device_id` | query | 是 | 床体设备 ID，压力板或加速度板都可以 |
+| `date` | query | 否 | `YYYY-MM-DD`，缺省今天（本地时区） |
+
+**响应 `data`**：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `device_id` | string | 请求时传入的设备 ID |
+| `bed_group` | string | 汇总所覆盖的设备组，如 `bed` |
+| `in_bed_sec` | number | 当天在床总秒数，已扣除离床区间 |
+| `out_of_bed_count` | number | 当天 `OUT_BED` 区间数量 |
+| `bed_session_count` | number | 当天非离床状态区间数量 |
+| `motion_segments` | number | 体动片段数量 |
+| `motion_samples` | number | 体动片段包含的 MOVING 采样条数 |
+| `motion_peak_mg` | number \| null | 当天运动峰值 |
+| `alert_count` | number | 告警区间数量 |
+
+> 压力板提供状态与告警，加速度板提供体动。同一张床的两块板按 `device_id` 后缀归为一组（`bed-pressure` / `bed-accel` → `bed`），因此传任意一块板的 ID 都会返回整床汇总。没有已知后缀的 ID 自成一组。多床部署时每张床的 `device_id` 需使用不同前缀。
+
+---
+
+### 3.9 获取告警区间
+
+```
+GET /api/v1/bed/alerts
+```
+
+由压力板的 `alert_type` 加工：`alert_type` 非 `NONE` 时开启区间，`sensor_status` 非 `OK` 且无显式告警类型时记为 `SENSOR_FAULT`；相同原因间隔 ≤10 秒合并为一段。
+
+| 参数 | 位置 | 必填 | 说明 |
+|------|------|------|------|
+| `device_id` | query | 否 | 不传时查全部设备 |
+| `start` / `end` | query | 否 | ISO 8601 时间范围 |
+| `limit` | query | 否 | 1–1000，默认 200 |
+| `offset` | query | 否 | ≥0，默认 0 |
+
+**响应 `data`**：`total`、`items`（按开始时间倒序）。
+
+`items` 单项字段：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `device_id` | string | 设备 ID |
+| `start_time` | string | 区间开始 |
+| `end_time` | string \| null | 区间结束；`null` 表示仍在进行 |
+| `duration_sec` | number | 区间时长（秒），进行中的按当前时间计算 |
+| `reason` | string | `LONG_STILL` / `LONG_SITTING` / `OUT_BED_TIMEOUT` / `SENSOR_FAULT` |
+
+> 告警判定阈值在设备固件，后端只负责记录与合并区间。
+
+---
+
+### 3.10 环境适宜度判定
+
+```
+GET /api/v1/env/comfort
+```
+
+| 参数 | 位置 | 必填 | 说明 |
+|------|------|------|------|
+| `device_id` | query | 是 | 环境设备 ID |
+
+判定阈值：室温 18–26 ℃ 适宜、26–27 ℃ 略热、>27 ℃ 偏热；湿度 40–60 %RH；光照 ≤10 lux 为暗；CO₂ 未接入，固定为「未启用」。
+
+**响应 `data`**：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `level` | string | `good` / `warn` / `bad` / `unknown` |
+| `summary` | string | 一句话结论，如「现在可以睡」 |
+| `items` | array | 四项判定，每项含 `key`、`label`、`value`、`unit`、`status`、`text`、`ideal` |
+| `issues` | array | 不合格项的可读描述，全部合格时为空数组 |
+| `online` | boolean | 该帧是否在 60 秒内 |
+| `event_time` / `received_at` | string \| null | 判定所依据的数据时间 |
+
+`items[].status` 与顶层 `level` 取值一致：`good` / `warn` / `bad` / `unknown`。全部四项都无数据时 `level` 为 `unknown`、结论为「数据不足，无法判定」。
+
+---
+
+### 3.11 首页看板
+
+```
+GET /api/v1/bed/overview
+```
+
+| 参数 | 位置 | 必填 | 说明 |
+|------|------|------|------|
+| `device_id` | query | 否 | 床体设备 ID，缺省取最近上报的床体设备 |
+| `env_device_id` | query | 否 | 环境设备 ID，缺省取最近上报的环境设备 |
+
+**响应 `data`**：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `device_id` / `bed_group` | string | 实际查询的床体设备与设备组 |
+| `bed.state` | string \| null | 压力板上报的原始床态 |
+| `bed.confirmed_state` | string \| null | 防抖确认后的稳定状态，无有效区间时为 `null` |
+| `bed.start_time` | string \| null | 当前区间开始时刻 |
+| `bed.duration_sec` | number \| null | 当前状态已持续秒数 |
+| `bed.pending` | object \| null | 尚未成型的候选状态，字段同 `/bed/state` |
+| `env` | object \| null | 环境设备最新帧 + `comfort`（结构同 3.10），无环境设备时为 `null` |
+| `alert.active` | boolean | 当前是否有生效告警 |
+| `alert.reason` / `alert.start_time` / `alert.duration_sec` | — | 最近一条告警的原因、开始时间与持续时长 |
+| `online` | boolean | 床体是否在线（按事件时间） |
+| `last_event_at` / `last_received_at` | string | 床体最后事件时间与接收时间 |
+
+> 这个接口只用于「一屏概览」，不返回压力板与加速度板的完整原始帧；需要逐字段值请调用 `/bed/state` 或 `/devices/{id}/latest`。
+
+---
+
+### 3.12 事件时间轴
+
+```
+GET /api/v1/bed/timeline
+```
+
+| 参数 | 位置 | 必填 | 说明 |
+|------|------|------|------|
+| `device_id` | query | 否 | 床体设备 ID，缺省查全部 |
+| `start` / `end` | query | 否 | 缺省为最近 24 小时 |
+| `limit` | query | 否 | 最多返回最近多少条，1–1000，默认 200 |
+
+**响应 `data`**：`total`（范围内事件总数）、`start`、`end`、`items`（按时间**正序**）。
+
+`items` 单项字段：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `type` | string | `BED_IN`（上床/在床状态变化）/ `BED_OUT`（离床）/ `MOTION`（体动片段）/ `ALERT`（告警） |
+| `time` | string | 事件开始时刻 |
+| `end_time` | string \| null | 结束时刻，`null` 表示仍在进行 |
+| `duration_sec` | number | 持续秒数，进行中的算到当前 |
+| `device_id` | string | 来源设备 |
+| `state` | string \| null | 仅 `BED_IN` / `BED_OUT` 有值 |
+| `peak_mg` / `event_count` | number \| null | 仅 `MOTION` 有值 |
+| `reason` | string \| null | 仅 `ALERT` 有值 |
+
+> `limit` 截断时保留**最近**的 N 条，`total` 仍是范围内的全量条数，可据此提示“仅显示最近 N 条”。
+
+---
+
+### 3.13 离床记录
+
+```
+GET /api/v1/bed/out-of-bed
+```
+
+| 参数 | 位置 | 必填 | 说明 |
+|------|------|------|------|
+| `device_id` | query | 否 | 床体设备 ID，缺省查全部 |
+| `start` / `end` | query | 否 | 缺省为最近 24 小时 |
+| `limit` / `offset` | query | 否 | 默认 200 / 0 |
+
+**响应 `data`**：`total`、`items`（按离床时刻正序）。
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `left_at` | string | 离床时刻 |
+| `returned_at` | string \| null | 回床时刻；尚未回床为 `null` |
+| `duration_sec` | number | 离床时长，未回床的算到当前 |
+| `ongoing` | boolean | 是否仍未回床 |
+| `device_id` | string | 来源设备 |
+
+> 配对时会跨过 `end` 边界查找回床记录，因此 23:58 离床、次日 00:05 回床能正确配上。
+
+---
+
+### 3.14 近 N 分钟体动分桶
+
+```
+GET /api/v1/bed/motion/recent
+```
+
+| 参数 | 位置 | 必填 | 说明 |
+|------|------|------|------|
+| `device_id` | query | 否 | 床体设备 ID，缺省查全部 |
+| `minutes` | query | 否 | 回看分钟数，1–1440，默认 10 |
+| `bucket_sec` | query | 否 | 分桶粒度（秒），10–3600，默认 60 |
+
+**响应 `data`**：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `total_segments` | number | 窗口内体动片段总数 |
+| `per_minute` | number | 平均每分钟片段数，保留两位 |
+| `buckets` | array | 定长分桶，**空桶也返回**，`count` 为 0 |
+
+`buckets` 单项：`time`（桶起点）、`count`（片段数）、`peak_mg`（该桶最大峰值，无则 `null`）。桶数量 = `minutes×60 / bucket_sec` 向下取整 + 1，前端可直接渲染柱状条。
 
 ---
 
@@ -375,24 +657,23 @@ GET /api/v1/bed/events
 ```json
 { "code": 400, "message": "不支持的 metric: co2，可选: ...", "data": null }
 { "code": 400, "message": "参数校验失败: query.metric Field required", "data": null }
+{ "code": 404, "message": "设备 unknown 不存在或从未上报", "data": null }
 { "code": 404, "message": "无床体数据", "data": null }
 { "code": 500, "message": "服务器内部错误", "data": null }
 ```
 
 | 状态码 | 典型场景 |
 |---|---|
-| 400 | 缺少必填参数、`metric` 非法、时间格式错误、`start > end`、`points`/`limit` 越界 |
-| 404 | 设备无任何数据、无床体数据、路径不存在 |
+| 400 | 缺少必填参数、`metric` 非法、时间格式错误、`start > end`、`points`/`limit`/`offset` 越界 |
+| 404 | 设备从未上报（所有带 `device_id` 的接口）、该设备无床体数据、路径不存在 |
 | 500 | 后端未捕获异常（详情只写后端日志） |
 
 ---
 
 ## 5. 前端联调注意事项
 
-1. **CORS 未配置**：后端没有启用 CORS 中间件。若前端通过 `http://localhost:5173` 之类的独立端口访问后端，浏览器会拦截请求。解决方式二选一：
-   - 前端开发服务器配置代理（推荐，见下方示例）
-   - 由后端添加 `CORSMiddleware`（需要改后端代码）
-2. **Vite 代理示例**：
+1. **CORS 已启用**：后端已挂载 `CORSMiddleware`，默认允许所有来源（`CORS_ORIGINS=*`），生产环境应通过环境变量收窄为具体域名，例如 `CORS_ORIGINS=http://localhost:5173,http://192.168.1.10:5173`。前端也可以继续用代理，两种方式不冲突。
+2. **Vite 代理示例**（可选）：
 
 ```js
 // vite.config.js
@@ -411,6 +692,8 @@ export default {
 6. **字段可空**：传感器某个属性未上报时对应字段为 `null`，渲染前需判空。
 7. **两台设备**：`/bed/state` 的 `pressure` 与 `accel` 可能一侧为 `null`，表示该设备当前没有数据；不要把 `null` 当成 0。
 8. **状态映射**：`bed_state` 返回固件原值（`IN_BED_UNKNOWN` 等），中文展示由前端自行映射。
+9. **派生数据更新节奏**：`/bed/sessions`、`/bed/motion`、`/bed/daily` 来自后台加工，默认每 15 秒刷新一次；`end_time` 为 `null` 表示该区间仍在进行，前端可按当前时间实时累加展示。
+10. **字段白名单**：列表项只返回文档中列出的字段，数据库内部列（自增 `id`、`rule_version`、`derived_at`）不会出现在响应里；新增内部字段不会改变前端契约。
 
 ---
 
@@ -420,3 +703,8 @@ export default {
 |------|------|------|
 | v0.1 | 2026-11-21 | 首版；覆盖 5 个查询接口，移除规则与控制记录接口 |
 | v0.2 | 2026-11-24 | 适配 `BedMonitor` 双设备模型：新增压力板字段与 `motion_peak_mg`，`/bed/state` 改为返回 `bedState` 原值及 `pressure` / `accel` 两块，体动事件改为 `MOVING`（文件名仍为 V0.1） |
+| v0.3 | 2026-11-26 | 新增 `/bed/sessions`、`/bed/motion`、`/bed/daily`；`/bed/state` 增加 `current_session` 与 `pending`；补充派生规则与更新节奏说明 |
+| v0.4 | 2026-12-01 | 前端联调修复：启用 CORS（`CORS_ORIGINS`）；`online` 改用设备事件时间，`last_seen_at` 拆为 `last_event_at` / `last_received_at`；所有列表项改为字段白名单，不再返回内部列 |
+| v0.5 | 2026-12-01 | `/bed/sessions` 的 `duration_sec` 改为 `in_bed_sec`（全量、排除离床）；`/bed/motion` 的 `motion_peak_mg` 改为全量峰值；`/bed/daily` 改为按设备组汇总并新增 `bed_group` |
+| v0.6 | 2026-12-01 | 新增 `/bed/alerts`；列表接口支持 `offset`；未知设备统一返回 404；时间参数与存储时间统一为 UTC，`date` 与 `start/end` 口径一致；`/bed/events` 不再返回内部 `id` |
+| v0.7 | 2026-12-01 | 新增 5 个业务接口：`/env/comfort`（BF-10）、`/bed/overview`（BF-14）、`/bed/timeline`（BF-16）、`/bed/out-of-bed`（BF-04）、`/bed/motion/recent`（BF-02） |

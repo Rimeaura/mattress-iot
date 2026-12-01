@@ -49,13 +49,15 @@ flowchart TD
 | 模块 | 状态 | 说明 |
 |------|------|------|
 | AMQP 消费 | 已实现 | 自动重连，退避间隔 1–15 秒；消息处理失败不中断消费循环 |
-| 数据入库 | 已实现 | 按服务写入两张宽表，自动建库建表，类型转换失败写 `NULL` 并告警 |
+| 数据入库 | 已实现 | 按服务写入两张宽表，自动建库建表；按 `device_id + event_time` 幂等去重，类型转换失败写 `NULL` 并告警 |
 | 设备发现 | 已实现 | 从真实上报中的 `device_id` 自动派生设备清单，无独立设备注册表 |
-| 在线状态 | 已实现 | 最近一次接收时间超过 60 秒判为离线 |
-| 查询接口 | 已实现 | 设备、最新数据、单指标历史、卧床状态、体动记录，共 5 个 GET 接口 |
+| 在线状态 | 已实现 | 按设备**事件时间**判断，超过 60 秒判为离线；同时返回后端接收时间 |
+| 查询接口 | 已实现 | 设备、最新数据、历史、适宜度、卧床状态、看板、状态区间、体动片段、体动分桶、离床记录、时间轴、告警、日报，共 13 个 GET 接口 |
+| 环境适宜度 | 已实现 | `/env/comfort` 按温 18–26 ℃、湿 40–60 %RH、光 ≤10 lux 逐项判定，输出一句结论与不合格项；CO₂ 固定「未启用」 |
 | 异常响应 | 已实现 | 统一 `{code, message, data}`，参数错误 400、不存在 404、服务器错误 500 |
 | 真实在床判断 | 已实现（初版） | `bed_state` 直接取压力板上报的 `bedState`，不再用在线状态近似 |
-| 体动片段 | 待完善 | 当前按 `motionState = MOVING` 的记录返回，尚未合并为一次完整动作 |
+| 状态加工 | 已实现 | 后台每 15 秒把原始读数加工为 `bed_event`：状态区间（5s 进床 / 10s 离床防抖）、体动片段（5s 合并）、告警区间（10s 合并），超过 60 秒断档自动截断 |
+| 体动片段 | 已实现 | `/bed/motion` 返回合并后的动作片段；`/bed/events` 仍保留原始 MOVING 记录 |
 | 传感器故障 | 已接入字段 | `sensorStatus` 已入库；压力板可能为 `ADC_FAULT`，加速度板当前恒为 `OK` |
 | 风扇闭环 | 未提供 | 当前无命令下发、规则引擎、控制记录或风扇接口 |
 
@@ -98,6 +100,12 @@ uv run fastapi dev src/backend/main.py
 uv run python -m backend.amqp
 ```
 
+全量重建派生区间（规则调整或手工改库后使用）：
+
+```powershell
+uv run python -m backend.derive
+```
+
 ## 配置项
 
 配置优先级：**系统环境变量 > `.env`**。
@@ -111,6 +119,8 @@ uv run python -m backend.amqp
 | `AMQP_QUEUE` | 否 | `DefaultQueue` | AMQP 订阅队列名 |
 | `AMQP_INSTANCE_ID` | 多实例时填写 | 空 | 标准版同 Region 多实例 ID |
 | `SQLITE_PATH` | 否 | `data/iot.db` | SQLite 文件路径，支持绝对路径和 `~` |
+| `DERIVE_INTERVAL_SEC` | 否 | `15` | 后台把原始读数加工为 `bed_event` 的间隔秒数 |
+| `CORS_ORIGINS` | 否 | `*` | 允许跨域的前端来源，多个用英文逗号分隔 |
 
 > AccessKey / AccessCode 不是 IAM 的 AK/SK。凭证类型错误通常会导致 `amqp:unauthorized-access`。
 
@@ -163,8 +173,8 @@ uv run python -m backend.amqp
 
 两条公共时间字段：
 
-- `event_time`：优先使用服务或消息中的平台事件时间；IoTDA 的 `yyyyMMddTHHmmssZ` 会统一转成带时区的 ISO 8601，缺失时使用后端当前时间。
-- `received_at`：后端接收入库时生成，用于在线判定和最后上报时间。
+- `event_time`：优先使用服务或消息中的平台事件时间；IoTDA 的 `yyyyMMddTHHmmssZ` 会统一转成 **UTC** 的 ISO 8601（毫秒精度），缺失时使用后端当前时间。统一 UTC 加固定精度，字符串顺序等于时间顺序，按时间排序可以直接走索引。
+- `received_at`：后端接收入库时生成（UTC），用于展示入库时刻；**在线判定不采用它**，而用 `event_time`，避免断线积压后集中补传时全部显示在线。
 
 字段映射集中在 `src/backend/storage.py` 的 `SERVICE_TABLES`。新增属性时还需同步数据库列和接口文档，不能只修改设备上报代码。
 
@@ -177,8 +187,17 @@ uv run python -m backend.amqp
 | GET | `/devices` | 无 | 设备列表、类型、在线状态和最后上报时间 |
 | GET | `/devices/{device_id}/latest` | 路径设备 ID | 最新环境与床体数据；无另一类数据时对应字段为 `null` |
 | GET | `/devices/{device_id}/history` | `metric` 必填；`start`、`end`、`points` 可选 | 单指标历史曲线，默认最多返回 200 个降采样点 |
-| GET | `/bed/state` | `device_id` 可选 | `bedState` 原值 + 压力板/加速度板最新帧，缺失侧为 `null` |
-| GET | `/bed/events` | `device_id`、`start`、`end`、`limit` 可选 | 运动状态上报记录，默认最多 50 条 |
+| GET | `/env/comfort` | `device_id` 必填 | 环境适宜度：温/湿/光逐项判定 + 一句结论 |
+| GET | `/bed/state` | `device_id` 可选 | `bed_state` 原值 + 两板最新帧 + 当前状态区间 + 候选状态 |
+| GET | `/bed/overview` | `device_id`、`env_device_id` 可选 | 首页一屏：床态与时长、环境与适宜度、当前告警、在线状态 |
+| GET | `/bed/sessions` | `device_id`、`start`、`end`、`limit`、`offset` 可选 | 加工后的在床状态区间（含 OUT_BED）；`in_bed_sec` 为全量在床时长 |
+| GET | `/bed/motion` | `device_id`、`start`、`end`、`limit`、`offset` 可选 | 合并后的体动片段，含全量峰值与采样条数 |
+| GET | `/bed/motion/recent` | `device_id`、`minutes`、`bucket_sec` 可选 | 近 N 分钟体动分桶，含空桶，直接画柱状条 |
+| GET | `/bed/out-of-bed` | `device_id`、`start`、`end`、`limit`、`offset` 可选 | 每次离床的起止时刻、时长与是否仍未回床 |
+| GET | `/bed/timeline` | `device_id`、`start`、`end`、`limit` 可选 | 上下床、体动、告警合并成一条按时间排序的事件线 |
+| GET | `/bed/alerts` | `device_id`、`start`、`end`、`limit`、`offset` 可选 | 合并后的告警区间，含原因与持续时长 |
+| GET | `/bed/daily` | `device_id` 必填；`date` 可选 | 按自然日汇总整床（压力板 + 加速度板同组） |
+| GET | `/bed/events` | `device_id`、`start`、`end`、`limit` 可选 | 原始 `motionState = MOVING` 上报记录，默认最多 50 条 |
 
 历史指标白名单：
 
@@ -217,6 +236,7 @@ GET /api/v1/devices/env-01/history?metric=temperature&points=200
 ├── src/backend/
 │   ├── main.py                       # FastAPI 入口、路由与统一异常处理
 │   ├── amqp.py                       # AMQP 消费、消息解析与自动重连
+│   ├── derive.py                     # 原始读数加工：状态区间、体动片段、告警区间
 │   ├── storage.py                    # SQLite 表结构、入库与查询函数
 │   └── routers/
 │       ├── api.py                    # /api/v1 前端查询接口
@@ -231,7 +251,7 @@ GET /api/v1/devices/env-01/history?metric=temperature&points=200
 
 | 文档 | 用途 |
 |------|------|
-| [前端接口文档](document/API_Reference_V0.1.md) | 五个查询接口的字段、参数、示例及前端接入注意事项 |
+| [前端接口文档](document/API_Reference_V0.1.md) | 查询接口的字段、参数、示例及前端接入注意事项 |
 | [代码变更记录](document/Code_Changes_V0.1.md) | 风扇相关脚手架移除范围及当前实现边界 |
 
 ## 联调排查
@@ -245,12 +265,13 @@ GET /api/v1/devices/env-01/history?metric=temperature&points=200
 | 床体数据为空 | 平台服务标识需为 `BedMonitor`，属性名与协议表逐字一致；旧名 `BedService` 已不再入库 |
 | 静置床体被显示为离线 | 两台设备是否按 2 秒周期上报；超过 60 秒无新数据会判离线 |
 | 时间范围查询漏数据 | 确认真实 `event_time` 是带时区的 ISO 8601，而不是未转换的 Unix 时间戳 |
-| 前端浏览器跨域失败 | 当前未配置 CORS，开发环境优先使用前端开发服务器代理 |
+| 前端浏览器跨域失败 | 后端已启用 CORS，默认允许所有来源；若已设置 `CORS_ORIGINS`，确认前端地址在其中 |
+| 设备显示在线但实际早已断电 | 在线判定用 `last_event_at`（设备事件时间），若设备时间不准需先校时 |
 
 ## 安全说明
 
 - `.env`、数据库和虚拟环境已加入 `.gitignore`，真实凭证不得提交仓库。
-- `/api/v1/*` 当前没有鉴权，也未配置 CORS，仅限可信局域网内联调。
+- `/api/v1/*` 当前没有鉴权；CORS 默认 `*`，生产部署应通过 `CORS_ORIGINS` 收窄来源。
 - 回调 Token 当前仍在源码中配置，备用接口生产化前需改为环境变量并完善 payload。
 - AMQP 当前使用 `ANONYMOUS_PEER`，与官方示例一致；生产部署应改为证书校验并配置 CA。
 - 凭证泄露后应立即在 IoTDA 控制台删除并重新生成。
@@ -260,5 +281,5 @@ GET /api/v1/devices/env-01/history?metric=temperature&points=200
 1. 获取两台设备的真实 ID、上报样例、状态枚举和时间格式。
 2. 为床体增加周期心跳，完成静置、体动、断网和传感器异常联调。
 3. 接入第二路压力传感器，补全 `LYING` / `SITTING` 判断，并为两台设备增加时间窗合并。
-4. 增加推送幂等去重，并确定连续体动记录的片段合并规则。
+4. 按真实上报复测状态区间与体动片段阈值（5s / 10s / 5s），确认与本项目判定规则一致。
 5. 由全组确认是否重新实施完整风扇闭环，再同步需求、硬件和后端开发。

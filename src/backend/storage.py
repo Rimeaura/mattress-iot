@@ -11,7 +11,7 @@ import os
 import sqlite3
 import threading
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 logger = logging.getLogger("iot.storage")
@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS env_readings (
 );
 CREATE INDEX IF NOT EXISTS idx_env_device_time
     ON env_readings (device_id, received_at);
+-- 表达式索引：查询统一按 COALESCE(event_time, received_at) 排序与过滤
+CREATE INDEX IF NOT EXISTS idx_env_device_ts
+    ON env_readings (device_id, COALESCE(event_time, received_at));
 
 CREATE TABLE IF NOT EXISTS bed_monitor_readings (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,6 +69,57 @@ CREATE TABLE IF NOT EXISTS bed_monitor_readings (
 );
 CREATE INDEX IF NOT EXISTS idx_bed_monitor_device_time
     ON bed_monitor_readings (device_id, received_at);
+CREATE INDEX IF NOT EXISTS idx_bed_device_ts
+    ON bed_monitor_readings (device_id, COALESCE(event_time, received_at));
+
+-- 幂等：同一设备同一事件时间只保留最早一行。先清理历史重复，再建唯一索引。
+DELETE FROM env_readings
+ WHERE event_time IS NOT NULL
+   AND id NOT IN (
+       SELECT MIN(id) FROM env_readings
+        WHERE event_time IS NOT NULL
+        GROUP BY device_id, event_time
+   );
+CREATE UNIQUE INDEX IF NOT EXISTS ux_env_device_event
+    ON env_readings (device_id, event_time);
+
+DELETE FROM bed_monitor_readings
+ WHERE event_time IS NOT NULL
+   AND id NOT IN (
+       SELECT MIN(id) FROM bed_monitor_readings
+        WHERE event_time IS NOT NULL
+        GROUP BY device_id, event_time
+   );
+CREATE UNIQUE INDEX IF NOT EXISTS ux_bed_monitor_device_event
+    ON bed_monitor_readings (device_id, event_time);
+
+-- 派生区间：由原始读数加工出的在床状态、体动片段与告警区间。
+CREATE TABLE IF NOT EXISTS bed_event (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id    TEXT    NOT NULL,
+    kind         TEXT    NOT NULL,   -- BED_SESSION / MOTION_SEGMENT / ALERT
+    start_time   TEXT    NOT NULL,
+    end_time     TEXT,               -- NULL 表示仍在进行
+    duration_sec INTEGER,
+    state        TEXT,               -- BED_SESSION 的状态：LYING / SITTING / ...
+    peak_mg      INTEGER,            -- MOTION_SEGMENT 的运动峰值
+    event_count  INTEGER,            -- MOTION_SEGMENT 的采样条数
+    reason       TEXT,               -- ALERT 的告警类型
+    rule_version TEXT    NOT NULL,
+    derived_at   TEXT    NOT NULL,
+    UNIQUE (device_id, kind, start_time)
+);
+CREATE INDEX IF NOT EXISTS idx_bed_event_device_kind
+    ON bed_event (device_id, kind, start_time);
+CREATE INDEX IF NOT EXISTS idx_bed_event_kind_time
+    ON bed_event (kind, start_time);
+
+-- 派生游标：记录每个设备已加工到的原始表最大 id，避免重复全量计算。
+CREATE TABLE IF NOT EXISTS derive_state (
+    device_id    TEXT PRIMARY KEY,
+    last_bed_id  INTEGER NOT NULL DEFAULT 0,
+    derived_at   TEXT
+);
 """
 
 # 指标名 -> (表名, 列名, 单位)；查询接口的 metric 白名单，为了
@@ -146,15 +200,21 @@ def _connect() -> sqlite3.Connection:
 
 
 def _now() -> str:
-    """本地时区的 ISO 8601 文本（与 received_at 一致）。"""
-    return datetime.now(timezone.utc).astimezone().isoformat(timespec="milliseconds")
+    """UTC 的 ISO 8601 文本（毫秒精度），与 event_time 保持同一格式。
+
+    统一用 UTC 且固定毫秒精度，字符串顺序才等于时间顺序，
+    ``ORDER BY COALESCE(event_time, received_at)`` 才能用上索引。
+    """
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 def _normalize_ts(value) -> str | None:
-    """统一时间格式：IoTDA 的 yyyyMMddTHHmmssZ 或 ISO 8601 都转成带时区的 ISO 8601。
+    """统一时间格式：IoTDA 的 yyyyMMddTHHmmssZ 或 ISO 8601 都转成 UTC ISO 8601。
 
     平台给的是紧凑 UTC 格式，直接存进 SQLite 后 datetime() 解析不了，
     会导致按时间范围查询漏数据。
+
+    输出一律是 UTC + 毫秒精度，保证不同来源的时间可以直接按字符串比较。
     """
     if value is None:
         return None
@@ -165,7 +225,7 @@ def _normalize_ts(value) -> str | None:
     if len(text) == 16 and text[8] == "T" and text.endswith("Z"):
         try:
             parsed = datetime.strptime(text, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
-            return parsed.isoformat(timespec="seconds")
+            return parsed.isoformat(timespec="milliseconds")
         except ValueError:
             pass
 
@@ -176,7 +236,7 @@ def _normalize_ts(value) -> str | None:
         return text
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.isoformat(timespec="milliseconds")
+    return parsed.astimezone(timezone.utc).isoformat(timespec="milliseconds")
 
 
 def init_db() -> None:
@@ -241,14 +301,20 @@ def save_services(device_id: str, services: list[dict], event_time: str | None =
         return 0
 
     with closing(_connect()) as conn, conn:
+        inserted = 0
         for table, row in pending:
             placeholders = ", ".join("?" for _ in row)
-            conn.execute(
-                f"INSERT INTO {table} ({', '.join(row)}) VALUES ({placeholders})",
+            cursor = conn.execute(
+                f"INSERT OR IGNORE INTO {table} ({', '.join(row)}) VALUES ({placeholders})",
                 list(row.values()),
             )
-    logger.info("已写入 %d 条服务记录", len(pending))
-    return len(pending)
+            inserted += cursor.rowcount
+    skipped = len(pending) - inserted
+    if skipped:
+        logger.info("已写入 %d 条服务记录，忽略 %d 条重复上报", inserted, skipped)
+    else:
+        logger.info("已写入 %d 条服务记录", inserted)
+    return inserted
 
 
 # ---------------------------------------------------------------------------
@@ -270,35 +336,56 @@ def _rows_to_dicts(cursor, rows) -> list[dict]:
 
 
 def query_devices() -> list[dict]:
-    """设备列表：汇总两张读数表中的 device_id、最后上报时间与数据类型。
+    """设备列表：汇总两张读数表中的 device_id、最后事件时间与数据类型。
 
     当前没有设备注册流程，设备清单由实际上报数据派生。
+
+    ``last_event_at`` 是设备侧的事件时间（UTC ISO 8601），用于判断设备是否真在
+    上报；``last_received_at`` 是后端收到的时间。断线重连后补传的历史消息会让
+    后者变新、前者仍旧，所以在线判定必须用前者。
     """
     init_db()
+    # strftime 统一成 UTC，保证多个时区偏移的字符串可以直接比较大小
     sql = """
         SELECT device_id,
-               MAX(received_at) AS last_seen_at,
+               MAX(strftime('%Y-%m-%dT%H:%M:%SZ',
+                            COALESCE(event_time, received_at))) AS last_event_at,
+               MAX(strftime('%Y-%m-%dT%H:%M:%SZ', received_at))     AS last_received_at,
                MAX(src = 'env') AS has_env,
                MAX(src = 'bed') AS has_bed
         FROM (
-            SELECT device_id, received_at, 'env' AS src FROM env_readings
+            SELECT device_id, received_at, event_time, 'env' AS src FROM env_readings
             UNION ALL
-            SELECT device_id, received_at, 'bed' AS src FROM bed_monitor_readings
+            SELECT device_id, received_at, event_time, 'bed' AS src FROM bed_monitor_readings
         )
         GROUP BY device_id
-        ORDER BY last_seen_at DESC
+        ORDER BY last_event_at DESC
     """
     with closing(_connect()) as conn:
         rows = conn.execute(sql).fetchall()
     return [
         {
             "device_id": device_id,
-            "last_seen_at": last_seen_at,
+            "last_event_at": last_event_at,
+            "last_received_at": last_received_at,
             "has_env": bool(has_env),
             "has_bed": bool(has_bed),
         }
-        for device_id, last_seen_at, has_env, has_bed in rows
+        for device_id, last_event_at, last_received_at, has_env, has_bed in rows
     ]
+
+
+def device_exists(device_id: str) -> bool:
+    """设备是否有过任何上报记录（当前没有注册表，只能由数据反推）。"""
+    init_db()
+    with closing(_connect()) as conn:
+        for table in _ALLOWED_TABLES:
+            row = conn.execute(
+                f"SELECT 1 FROM {table} WHERE device_id = ? LIMIT 1", (device_id,)
+            ).fetchone()
+            if row:
+                return True
+    return False
 
 
 def query_latest(device_id: str, table: str) -> dict | None:
@@ -309,7 +396,7 @@ def query_latest(device_id: str, table: str) -> dict | None:
         cursor = conn.execute(
             "SELECT * FROM "
             f"{table} WHERE device_id = ? "
-            "ORDER BY datetime(COALESCE(event_time, received_at)) DESC, id DESC LIMIT 1",
+            "ORDER BY COALESCE(event_time, received_at) DESC, id DESC LIMIT 1",
             (device_id,),
         )
         row = cursor.fetchone()
@@ -333,7 +420,7 @@ def query_latest_bed(device_id: str | None = None, marker: str = "bed_state") ->
     if device_id:
         sql += " AND device_id = ?"
         params.append(device_id)
-    sql += " ORDER BY datetime(COALESCE(event_time, received_at)) DESC, id DESC LIMIT 1"
+    sql += " ORDER BY COALESCE(event_time, received_at) DESC, id DESC LIMIT 1"
     with closing(_connect()) as conn:
         cursor = conn.execute(sql, params)
         row = cursor.fetchone()
@@ -359,14 +446,14 @@ def query_history(
         f"WHERE device_id = ? AND {column} IS NOT NULL"
     )
     params: list = [device_id]
-    # 时间参数为 ISO 8601 文本，交给 SQLite 的 datetime() 统一时区后比较
+    # 时间参数已由接口层归一成 UTC ISO 8601，可直接与存储值按字符串比较
     if start:
-        sql += f" AND datetime({ts_expr}) >= datetime(?)"
+        sql += f" AND {ts_expr} >= ?"
         params.append(start)
     if end:
-        sql += f" AND datetime({ts_expr}) <= datetime(?)"
+        sql += f" AND {ts_expr} <= ?"
         params.append(end)
-    sql += f" ORDER BY datetime({ts_expr}), id"
+    sql += f" ORDER BY {ts_expr}, id"
     with closing(_connect()) as conn:
         rows = conn.execute(sql, params).fetchall()
     return [{"time": ts, "value": value} for ts, value in rows]
@@ -377,6 +464,7 @@ def query_bed_events(
     start: str | None = None,
     end: str | None = None,
     limit: int = 50,
+    offset: int = 0,
 ) -> tuple[int, list[dict]]:
     """体动事件：motion_state 为 MOVING 的上报记录，返回 (总数, 当前页)。"""
     init_db()
@@ -388,10 +476,10 @@ def query_bed_events(
         where += " AND device_id = ?"
         params.append(device_id)
     if start:
-        where += f" AND datetime({ts_expr}) >= datetime(?)"
+        where += f" AND {ts_expr} >= ?"
         params.append(start)
     if end:
-        where += f" AND datetime({ts_expr}) <= datetime(?)"
+        where += f" AND {ts_expr} <= ?"
         params.append(end)
 
     with closing(_connect()) as conn:
@@ -401,8 +489,348 @@ def query_bed_events(
         cursor = conn.execute(
             "SELECT id, device_id, motion_state, motion_count_10s, motion_peak_mg, "
             f"event_time, received_at FROM bed_monitor_readings WHERE {where} "
-            f"ORDER BY datetime({ts_expr}) DESC, id DESC LIMIT ?",
-            [*params, limit],
+            f"ORDER BY {ts_expr} DESC, id DESC LIMIT ? OFFSET ?",
+            [*params, limit, offset],
         )
         items = _rows_to_dicts(cursor, cursor.fetchall())
     return total, items
+
+
+# ---------------------------------------------------------------------------
+# 派生数据（bed_event）：原始读数的读取、区间替换与查询
+# ---------------------------------------------------------------------------
+
+_DERIVED_KINDS = ("BED_SESSION", "MOTION_SEGMENT", "ALERT")
+
+# 显式列名，避免 SELECT * 把内部列带进查询结果
+_BED_EVENT_COLUMNS = (
+    "id",
+    "device_id",
+    "kind",
+    "start_time",
+    "end_time",
+    "duration_sec",
+    "state",
+    "peak_mg",
+    "event_count",
+    "reason",
+    "rule_version",
+    "derived_at",
+)
+_BED_EVENT_SELECT = ", ".join(_BED_EVENT_COLUMNS)
+
+# 同一张床的多块板按 device_id 后缀归为一组
+BED_ROLE_SUFFIXES = ("-pressure", "-accel")
+
+
+def bed_group(device_id: str) -> str:
+    """把同一张床的板子归为一组：``bed-pressure`` / ``bed-accel`` -> ``bed``。
+
+    没有已知后缀的 device_id 自成一组，保证单设备场景行为不变。
+    """
+    value = (device_id or "").strip()
+    for suffix in BED_ROLE_SUFFIXES:
+        if value.endswith(suffix):
+            return value[: -len(suffix)]
+    return value
+
+
+def _parse_dt(value) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def bed_device_watermarks() -> list[tuple[str, int]]:
+    """每个床体设备在原始表中的最大 id，用于判断是否有新数据待加工。"""
+    init_db()
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT device_id, MAX(id) FROM bed_monitor_readings GROUP BY device_id"
+        ).fetchall()
+    return [(device_id, int(max_id or 0)) for device_id, max_id in rows]
+
+
+def get_derived_watermark(device_id: str) -> int:
+    init_db()
+    with closing(_connect()) as conn:
+        row = conn.execute(
+            "SELECT last_bed_id FROM derive_state WHERE device_id = ?", (device_id,)
+        ).fetchone()
+    return int(row[0]) if row else 0
+
+
+def fetch_bed_rows(device_id: str) -> list[dict]:
+    """按时间顺序取出某设备的全部原始床体读数（已去重）。"""
+    init_db()
+    sql = """
+        SELECT id, device_id, bed_state, alert_type, sensor_status,
+               motion_state, motion_peak_mg, motion_count_10s,
+               event_time, received_at
+        FROM bed_monitor_readings
+        WHERE device_id = ?
+        ORDER BY COALESCE(event_time, received_at), id
+    """
+    with closing(_connect()) as conn:
+        cursor = conn.execute(sql, (device_id,))
+        return _rows_to_dicts(cursor, cursor.fetchall())
+
+
+def fetch_recent_bed_rows(device_id: str, seconds: int = 60) -> list[dict]:
+    """取出最近一段时间内的压力板读数，用于实时判断尚未成型的候选状态。"""
+    init_db()
+    since = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat(
+        timespec="milliseconds"
+    )
+    sql = """
+        SELECT id, device_id, bed_state, event_time, received_at
+        FROM bed_monitor_readings
+        WHERE device_id = ?
+          AND COALESCE(event_time, received_at) >= ?
+        ORDER BY COALESCE(event_time, received_at) DESC, id DESC
+        LIMIT 200
+    """
+    with closing(_connect()) as conn:
+        cursor = conn.execute(sql, (device_id, since))
+        rows = _rows_to_dicts(cursor, cursor.fetchall())
+    rows.reverse()
+    return rows
+
+
+def replace_bed_events(device_id: str, events: list[dict], last_bed_id: int) -> None:
+    """整设备替换派生区间：补传、乱序或规则变更后都能得到一致结果。"""
+    init_db()
+    now = _now()
+    rows = [
+        (
+            device_id,
+            event["kind"],
+            event["start_time"],
+            event.get("end_time"),
+            event.get("duration_sec"),
+            event.get("state"),
+            event.get("peak_mg"),
+            event.get("event_count"),
+            event.get("reason"),
+            event["rule_version"],
+            now,
+        )
+        for event in events
+    ]
+    with closing(_connect()) as conn, conn:
+        conn.execute("DELETE FROM bed_event WHERE device_id = ?", (device_id,))
+        if rows:
+            conn.executemany(
+                "INSERT OR REPLACE INTO bed_event "
+                "(device_id, kind, start_time, end_time, duration_sec, state, "
+                " peak_mg, event_count, reason, rule_version, derived_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+        conn.execute(
+            "INSERT INTO derive_state (device_id, last_bed_id, derived_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(device_id) DO UPDATE SET "
+            "last_bed_id = excluded.last_bed_id, derived_at = excluded.derived_at",
+            (device_id, last_bed_id, now),
+        )
+
+
+def _derived_where(device_id: str | None, kind: str, start: str | None, end: str | None):
+    where = ["kind = ?"]
+    params: list = [kind]
+    if device_id:
+        where.append("device_id = ?")
+        params.append(device_id)
+    if start:
+        where.append("(end_time IS NULL OR datetime(end_time) >= datetime(?))")
+        params.append(start)
+    if end:
+        where.append("datetime(start_time) <= datetime(?)")
+        params.append(end)
+    return " AND ".join(where), params
+
+
+def _group_where(group: str, kind: str, start: str | None, end: str | None):
+    """按设备组过滤：同一张床的压力板与加速度板一起返回。"""
+    where = ["kind = ?", "(device_id = ? OR device_id LIKE ?)"]
+    params: list = [kind, group, f"{group}-%"]
+    if start:
+        where.append("(end_time IS NULL OR datetime(end_time) >= datetime(?))")
+        params.append(start)
+    if end:
+        where.append("datetime(start_time) <= datetime(?)")
+        params.append(end)
+    return " AND ".join(where), params
+
+
+def query_derived_events(
+    device_id: str | None,
+    kind: str,
+    start: str | None = None,
+    end: str | None = None,
+    limit: int = 200,
+    offset: int = 0,
+) -> tuple[int, list[dict]]:
+    """查询某类派生区间，返回 (总数, 按开始时间倒序的当前页)。"""
+    if kind not in _DERIVED_KINDS:
+        raise ValueError(f"不支持的派生类型: {kind}")
+    init_db()
+    where, params = _derived_where(device_id, kind, start, end)
+    with closing(_connect()) as conn:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM bed_event WHERE {where}", params
+        ).fetchone()[0]
+        cursor = conn.execute(
+            f"SELECT {_BED_EVENT_SELECT} FROM bed_event WHERE {where} "
+            "ORDER BY start_time DESC, id DESC LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        )
+        items = _rows_to_dicts(cursor, cursor.fetchall())
+    return total, items
+
+
+def bed_event_list(
+    kind: str,
+    start: str | None = None,
+    end: str | None = None,
+    device_id: str | None = None,
+    group: str | None = None,
+) -> list[dict]:
+    """按开始时间升序返回匹配区间（不分页），用于合并、配对与分桶。
+
+    传 ``group`` 时按设备组过滤，同一张床的压力板与加速度板一起返回。
+    """
+    if kind not in _DERIVED_KINDS:
+        raise ValueError(f"不支持的派生类型: {kind}")
+    init_db()
+    if group:
+        where, params = _group_where(group, kind, start, end)
+    else:
+        where, params = _derived_where(device_id, kind, start, end)
+    with closing(_connect()) as conn:
+        cursor = conn.execute(
+            f"SELECT {_BED_EVENT_SELECT} FROM bed_event WHERE {where} "
+            "ORDER BY start_time, id",
+            params,
+        )
+        return _rows_to_dicts(cursor, cursor.fetchall())
+
+
+def bed_event_spans(
+    device_id: str | None,
+    kind: str,
+    start: str | None = None,
+    end: str | None = None,
+) -> list[tuple[str, str | None, str | None]]:
+    """返回匹配区间的 (start_time, end_time, state)，不受分页限制，用于全量聚合。"""
+    if kind not in _DERIVED_KINDS:
+        raise ValueError(f"不支持的派生类型: {kind}")
+    init_db()
+    where, params = _derived_where(device_id, kind, start, end)
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            f"SELECT start_time, end_time, state FROM bed_event WHERE {where}", params
+        ).fetchall()
+    return [(start, end, state) for start, end, state in rows]
+
+
+def bed_event_peak_mg(
+    device_id: str | None,
+    kind: str,
+    start: str | None = None,
+    end: str | None = None,
+) -> int | None:
+    """匹配区间内的运动峰值，不受分页限制。"""
+    if kind not in _DERIVED_KINDS:
+        raise ValueError(f"不支持的派生类型: {kind}")
+    init_db()
+    where, params = _derived_where(device_id, kind, start, end)
+    with closing(_connect()) as conn:
+        row = conn.execute(
+            f"SELECT MAX(peak_mg) FROM bed_event WHERE {where}", params
+        ).fetchone()
+    return int(row[0]) if row and row[0] is not None else None
+
+
+def query_latest_session(device_id: str) -> dict | None:
+    """某设备最近的一段在床状态区间。"""
+    init_db()
+    with closing(_connect()) as conn:
+        cursor = conn.execute(
+            f"SELECT {_BED_EVENT_SELECT} FROM bed_event "
+            "WHERE device_id = ? AND kind = 'BED_SESSION' "
+            "ORDER BY datetime(start_time) DESC, id DESC LIMIT 1",
+            (device_id,),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        return dict(zip([item[0] for item in cursor.description], row))
+
+
+def bed_daily_summary(device_id: str, start: str, end: str) -> dict:
+    """按时间范围汇总在床时长、离床次数、体动片段与告警数量。
+
+    压力板负责在床状态和告警，加速度板负责体动。同一张床的两块板 ``device_id``
+    不同，这里按 :func:`bed_group` 归组：传任意一块板的 ID 都能拿到整床的汇总。
+    """
+    init_db()
+    now = datetime.now(timezone.utc)
+    range_start = _parse_dt(start)
+    range_end = _parse_dt(end)
+    group = bed_group(device_id)
+    with closing(_connect()) as conn:
+        def fetch(kind: str) -> list[dict]:
+            where, params = _group_where(group, kind, start, end)
+            cursor = conn.execute(
+                f"SELECT {_BED_EVENT_SELECT} FROM bed_event WHERE {where} "
+                "ORDER BY datetime(start_time)",
+                params,
+            )
+            return _rows_to_dicts(cursor, cursor.fetchall())
+
+        sessions = fetch("BED_SESSION")
+        motions = fetch("MOTION_SEGMENT")
+        alerts = fetch("ALERT")
+
+    in_bed_sec = 0.0
+    in_bed_sessions = 0
+    out_of_bed_count = 0
+    for session in sessions:
+        begun = _parse_dt(session["start_time"])
+        # 进行中的区间最多算到当前时刻，不能算到查询范围的终点
+        finished = _parse_dt(session["end_time"])
+        if finished is None:
+            finished = min(now, range_end) if range_end else now
+        if begun is None or finished is None:
+            continue
+        if session["state"] == "OUT_BED":
+            if range_start is None or begun >= range_start:
+                out_of_bed_count += 1
+            continue
+        in_bed_sessions += 1
+        low = max(begun, range_start) if range_start else begun
+        high = min(finished, range_end) if range_end else finished
+        if high > low:
+            in_bed_sec += (high - low).total_seconds()
+
+    peaks = [item["peak_mg"] for item in motions if item.get("peak_mg") is not None]
+    return {
+        "device_id": device_id,
+        "bed_group": group,
+        "start": start,
+        "end": end,
+        "in_bed_sec": int(in_bed_sec),
+        "out_of_bed_count": out_of_bed_count,
+        "bed_session_count": in_bed_sessions,
+        "motion_segments": len(motions),
+        "motion_samples": sum(int(item.get("event_count") or 0) for item in motions),
+        "motion_peak_mg": max(peaks) if peaks else None,
+        "alert_count": len(alerts),
+    }

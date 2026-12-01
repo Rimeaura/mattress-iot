@@ -1,12 +1,15 @@
 import logging
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.amqp import start_amqp_consumer
+from backend.derive import start_deriver
 from backend.routers.api import router as api_router
 from backend.routers.iot import router as iot_router
 
@@ -22,10 +25,23 @@ logger = logging.getLogger("iot.main")
 async def lifespan(app: FastAPI):
     # 配置了 AMQP_* 环境变量才会真正连华为云，否则只打一条告警
     start_amqp_consumer()
+    # 后台把原始床体读数加工成在床状态、体动片段和告警区间
+    start_deriver()
     yield
 
 
 app = FastAPI(title="IoT Backend", lifespan=lifespan)
+
+# 前端独立端口部署时必须放开跨域，默认允许所有来源，可用 CORS_ORIGINS 收窄
+_origins = [item.strip() for item in os.getenv("CORS_ORIGINS", "*").split(",") if item.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_origins or ["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
+
 app.include_router(iot_router)
 app.include_router(api_router)
 
