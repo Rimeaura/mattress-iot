@@ -27,6 +27,7 @@ ENV_FIELDS = (
     "humidity",
     "light",
     "env_status",
+    "fan_status",
     "event_time",
     "received_at",
 )
@@ -79,6 +80,23 @@ TEMP_RANGE = (18.0, 26.0)
 TEMP_HOT = 27.0
 HUMIDITY_RANGE = (40.0, 60.0)
 LIGHT_DARK_MAX = 10.0
+
+# 环境节点约定：读取失败/超范围/跳变的通道填占位值，不代表真实读数
+ENV_TEMP_SENTINEL = -900.0   # 文档约定 -999.0，留余量避免浮点误差
+ENV_STATUS_TEXT = {0: "正常", 1: "读取失败", 2: "超范围", 3: "跳变", 4: "传感器断线"}
+# 2/3 是“环境数据异常”，1/4 是“传感器故障”，展示语义不同
+ENV_STATUS_HEALTH = {
+    0: "ok",
+    1: "sensor_fault",
+    2: "env_abnormal",
+    3: "env_abnormal",
+    4: "sensor_fault",
+}
+ENV_CHANNEL_SENSOR = {
+    "temperature": "SHT30（温湿度）",
+    "humidity": "SHT30（温湿度）",
+    "light": "BH1750（光照）",
+}
 
 
 def _ok(data) -> dict:
@@ -184,9 +202,35 @@ def _comfort_item(key, label, value, unit, status, text, ideal) -> dict:
     }
 
 
-def _judge_temperature(value) -> dict:
+def _env_values(record: dict) -> tuple[dict, list[str]]:
+    """把占位值替换为 None，并返回不可用的通道名。
+
+    占位值来自设备端异常处理：温度/湿度 `-999.0`、光照 `-1`。
+    原始值仍保留在数据库中，只在展示与判定时剔除。
+    """
+    values: dict = {}
+    invalid: list[str] = []
+    for key in ("temperature", "humidity"):
+        value = record.get(key)
+        if value is not None and value <= ENV_TEMP_SENTINEL:
+            values[key] = None
+            invalid.append(key)
+        else:
+            values[key] = value
+    light = record.get("light")
+    if light is not None and light < 0:
+        values["light"] = None
+        invalid.append("light")
+    else:
+        values["light"] = light
+    return values, invalid
+
+
+def _judge_temperature(value, invalid: bool = False) -> dict:
     low, high = TEMP_RANGE
     ideal = f"{low:g}–{high:g} ℃"
+    if invalid:
+        return _comfort_item("temperature", "室温", None, "℃", "invalid", "读取异常", ideal)
     if value is None:
         return _comfort_item("temperature", "室温", None, "℃", "unknown", "未上报", ideal)
     if value < low:
@@ -198,9 +242,11 @@ def _judge_temperature(value) -> dict:
     return _comfort_item("temperature", "室温", value, "℃", "bad", "偏热", ideal)
 
 
-def _judge_humidity(value) -> dict:
+def _judge_humidity(value, invalid: bool = False) -> dict:
     low, high = HUMIDITY_RANGE
     ideal = f"{low:g}–{high:g} %RH"
+    if invalid:
+        return _comfort_item("humidity", "湿度", None, "%RH", "invalid", "读取异常", ideal)
     if value is None:
         return _comfort_item("humidity", "湿度", None, "%RH", "unknown", "未上报", ideal)
     if value < low:
@@ -210,8 +256,10 @@ def _judge_humidity(value) -> dict:
     return _comfort_item("humidity", "湿度", value, "%RH", "good", "适宜", ideal)
 
 
-def _judge_light(value) -> dict:
+def _judge_light(value, invalid: bool = False) -> dict:
     ideal = f"≤{LIGHT_DARK_MAX:g} lux"
+    if invalid:
+        return _comfort_item("light", "光照", None, "lux", "invalid", "读取异常", ideal)
     if value is None:
         return _comfort_item("light", "光照", None, "lux", "unknown", "未上报", ideal)
     if value <= LIGHT_DARK_MAX:
@@ -225,11 +273,32 @@ def _co2_item() -> dict:
 
 
 def _comfort(record: Optional[dict]) -> dict:
-    """BF-10 环境适宜度：四项逐项判定 + 一句结论 + 不合格项。"""
+    """BF-10 环境适宜度：逐项判定 + 一句结论，并区分数据异常与传感器故障。"""
+    if record is None:
+        items = [_judge_temperature(None), _judge_humidity(None), _judge_light(None), _co2_item()]
+        return {
+            "level": "unknown",
+            "health": "unknown",
+            "status": None,
+            "status_text": "无数据",
+            "affected_sensors": [],
+            "summary": "数据不足，无法判定",
+            "items": items,
+            "issues": [],
+            "unavailable": [],
+        }
+
+    values, invalid = _env_values(record)
+    status = record.get("env_status")
+    health = ENV_STATUS_HEALTH.get(status, "unknown")
+    if status is None and invalid:
+        # 状态码缺失但出现占位值，无法区分异常类型
+        health = "unknown"
+
     items = [
-        _judge_temperature(record.get("temperature") if record else None),
-        _judge_humidity(record.get("humidity") if record else None),
-        _judge_light(record.get("light") if record else None),
+        _judge_temperature(values["temperature"], "temperature" in invalid),
+        _judge_humidity(values["humidity"], "humidity" in invalid),
+        _judge_light(values["light"], "light" in invalid),
         _co2_item(),
     ]
     issues = [
@@ -237,20 +306,57 @@ def _comfort(record: Optional[dict]) -> dict:
         for item in items
         if item["status"] in ("warn", "bad")
     ]
+    unavailable = [item["label"] for item in items if item["status"] == "invalid"]
+
+    sensors: list[str] = []
+    for channel in invalid:
+        name = ENV_CHANNEL_SENSOR[channel]
+        if name not in sensors:
+            sensors.append(name)
+
     statuses = {item["status"] for item in items}
     if "bad" in statuses:
+        base_level = "bad"
+    elif "warn" in statuses:
+        base_level = "warn"
+    elif "good" in statuses:
+        base_level = "good"
+    else:
+        base_level = "unknown"
+
+    status_text = ENV_STATUS_TEXT.get(status, "未提供")
+    if health == "sensor_fault":
+        level = "bad"
+        summary = f"传感器故障：{'、'.join(sensors) or '数据源'}不可用（{status_text}），本帧数据不可信"
+    elif health == "env_abnormal":
+        level = "bad" if base_level == "bad" else "warn"
+        summary = f"环境数据异常：{'、'.join(sensors) or '部分通道'}读数异常（{status_text}），本帧数据不可信"
+        if issues:
+            summary += "；" + "、".join(issues)
+    elif base_level == "bad":
         level = "bad"
         summary = "现在不建议就睡：" + "、".join(issues)
-    elif "warn" in statuses:
+    elif base_level == "warn":
         level = "warn"
         summary = "基本可以睡，但" + "、".join(issues)
-    elif "good" in statuses:
+    elif base_level == "good":
         level = "good"
         summary = "现在可以睡"
     else:
         level = "unknown"
         summary = "数据不足，无法判定"
-    return {"level": level, "summary": summary, "items": items, "issues": issues}
+
+    return {
+        "level": level,
+        "health": health,
+        "status": status,
+        "status_text": status_text,
+        "affected_sensors": sensors,
+        "summary": summary,
+        "items": items,
+        "issues": issues,
+        "unavailable": unavailable,
+    }
 
 
 def _range_or_last_day(
@@ -329,6 +435,7 @@ def latest_data(device_id: str):
     last_received_at = max(
         record["received_at"] for record in (env, bed) if record is not None
     )
+    env_assessment = _comfort(env) if env is not None else None
     return _ok(
         {
             "device_id": device_id,
@@ -336,6 +443,9 @@ def latest_data(device_id: str):
             "last_event_at": last_event_at,
             "last_received_at": last_received_at,
             "env": _pick(env, ENV_FIELDS),
+            # 原始值可能为占位值（-999.0 / -1），前端应按这两个字段判断可用性
+            "env_health": env_assessment["health"] if env_assessment else None,
+            "env_status_text": env_assessment["status_text"] if env_assessment else None,
             "bed": _pick(bed, BED_FIELDS),
         }
     )
@@ -389,17 +499,38 @@ def bed_state(device_id: Optional[str] = Query(None, description="设备 ID，�
     last_received_at = max(record["received_at"] for record in records)
     resolved_id = device_id or (pressure["device_id"] if pressure else accel["device_id"])
 
+    pressure_online = _is_online(_last_event_at(pressure))
+    accel_online = _is_online(_last_event_at(accel))
+    # 床态由压力板给出，在线判定以它为准；没有压力板数据时才退回加速度板
+    online = pressure_online if pressure is not None else accel_online
+
     current_session = None
     session = storage.query_latest_session(resolved_id)
     if session is not None:
         started = _parse_ts(session["start_time"])
         ended = _parse_ts(session["end_time"]) if session["end_time"] else None
         now = datetime.now(timezone.utc)
-        if ended is None or (now - ended).total_seconds() <= ONLINE_TIMEOUT_SECONDS:
+        if ended is not None:
+            if (now - ended).total_seconds() <= ONLINE_TIMEOUT_SECONDS:
+                current_session = {
+                    "start_time": session["start_time"],
+                    "state": session["state"],
+                    "duration_sec": max(0, int((ended - started).total_seconds())),
+                    "stale": False,
+                }
+        else:
+            # 开放区间：压力板已静默但派生尚未收口时，时长冻结在最后一帧，
+            # 不能按当前时间累加，否则会显示成“离床 N 小时”
+            if pressure_online:
+                reference, stale = now, False
+            else:
+                reference = _parse_ts(_last_event_at(pressure) or session["start_time"])
+                stale = True
             current_session = {
                 "start_time": session["start_time"],
                 "state": session["state"],
-                "duration_sec": max(0, int((now - started).total_seconds())),
+                "duration_sec": max(0, int((reference - started).total_seconds())),
+                "stale": stale,
             }
 
     pending = pending_transition(
@@ -410,7 +541,9 @@ def bed_state(device_id: Optional[str] = Query(None, description="设备 ID，�
         {
             "device_id": resolved_id,
             "bed_state": pressure["bed_state"] if pressure else None,
-            "online": _is_online(last_event_at),
+            "online": online,
+            "pressure_online": pressure_online,
+            "accel_online": accel_online,
             "last_event_at": last_event_at,
             "last_received_at": last_received_at,
             "pressure": _pick(pressure, BED_FIELDS),
@@ -599,6 +732,7 @@ def env_comfort(device_id: str = Query(..., description="环境设备 ID")):
     result.update(
         {
             "device_id": device_id,
+            "fan_status": record.get("fan_status"),
             "online": _is_online(record.get("event_time") or record.get("received_at")),
             "event_time": record.get("event_time"),
             "received_at": record.get("received_at"),
@@ -627,23 +761,45 @@ def bed_overview(
     )
 
     session = storage.query_latest_session(resolved_id)
+    pressure_online = _is_online(_last_event_at(pressure))
+    accel_online = _is_online(_last_event_at(accel))
     bed = {
         "state": pressure["bed_state"] if pressure else None,
         "confirmed_state": None,
         "start_time": None,
         "duration_sec": None,
+        "stale": False,
     }
     if session is not None:
+        started = _parse_ts(session["start_time"])
         ended = _parse_ts(session["end_time"]) if session["end_time"] else None
-        fresh = ended is None or (
-            datetime.now(timezone.utc) - ended
-        ).total_seconds() <= ONLINE_TIMEOUT_SECONDS
-        if fresh:
+        now = datetime.now(timezone.utc)
+        if ended is not None:
+            if (now - ended).total_seconds() <= ONLINE_TIMEOUT_SECONDS:
+                bed.update(
+                    {
+                        "confirmed_state": session["state"],
+                        "start_time": session["start_time"],
+                        "duration_sec": max(0, int((ended - started).total_seconds())),
+                    }
+                )
+        elif pressure_online:
             bed.update(
                 {
                     "confirmed_state": session["state"],
                     "start_time": session["start_time"],
-                    "duration_sec": _duration_sec(session["start_time"], None),
+                    "duration_sec": max(0, int((now - started).total_seconds())),
+                }
+            )
+        else:
+            # 压力板已静默：冻结在最后一帧，避免“离床 N 小时”的假时长
+            reference = _parse_ts(_last_event_at(pressure) or session["start_time"])
+            bed.update(
+                {
+                    "confirmed_state": session["state"],
+                    "start_time": session["start_time"],
+                    "duration_sec": max(0, int((reference - started).total_seconds())),
+                    "stale": True,
                 }
             )
     bed["pending"] = pending_transition(
@@ -654,9 +810,11 @@ def bed_overview(
     _, alert_rows = storage.query_derived_events(resolved_id, "ALERT", None, None, 1)
     if alert_rows:
         row = alert_rows[0]
-        active = row["end_time"] is None or (
-            datetime.now(timezone.utc) - _parse_ts(row["end_time"])
-        ).total_seconds() <= ONLINE_TIMEOUT_SECONDS
+        now = datetime.now(timezone.utc)
+        active = pressure_online and (
+            row["end_time"] is None
+            or (now - _parse_ts(row["end_time"])).total_seconds() <= ONLINE_TIMEOUT_SECONDS
+        )
         alert = {
             "active": active,
             "reason": row["reason"],
@@ -681,6 +839,7 @@ def bed_overview(
                 "humidity": env_record.get("humidity"),
                 "light": env_record.get("light"),
                 "env_status": env_record.get("env_status"),
+                "fan_status": env_record.get("fan_status"),
                 "event_time": env_record.get("event_time"),
                 "received_at": env_record.get("received_at"),
                 "online": _is_online(
@@ -697,7 +856,9 @@ def bed_overview(
             "bed": bed,
             "env": env,
             "alert": alert,
-            "online": _is_online(_last_event_at(*bed_records)),
+            "online": pressure_online if pressure is not None else accel_online,
+            "pressure_online": pressure_online,
+            "accel_online": accel_online,
             "last_event_at": _last_event_at(*bed_records),
             "last_received_at": max(record["received_at"] for record in records),
         }

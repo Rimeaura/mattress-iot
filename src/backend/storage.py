@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS env_readings (
     humidity    REAL,
     light       INTEGER,
     env_status  INTEGER,
+    fan_status  INTEGER,
     event_time  TEXT,
     received_at TEXT    NOT NULL
 );
@@ -160,6 +161,7 @@ SERVICE_TABLES = {
             "humidity": ("humidity", float),
             "light": ("light", _to_int),
             "env_status": ("env_status", _to_int),
+            "fan_status": ("fan_status", _to_int),
         },
     ),
     "BedMonitor": (
@@ -251,8 +253,17 @@ def init_db() -> None:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         with closing(_connect()) as conn, conn:
             conn.executescript(SCHEMA)
+            _migrate(conn)
         _initialized = True
         logger.info("SQLite 就绪: %s", db_path)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """给已存在的库补列；CREATE TABLE IF NOT EXISTS 不会改动旧表结构。"""
+    env_columns = {row[1] for row in conn.execute("PRAGMA table_info(env_readings)")}
+    if "fan_status" not in env_columns:
+        conn.execute("ALTER TABLE env_readings ADD COLUMN fan_status INTEGER")
+        logger.info("迁移：env_readings 增加 fan_status 列")
 
 
 def _convert(value, conv):
@@ -322,6 +333,9 @@ def save_services(device_id: str, services: list[dict], event_time: str | None =
 # ---------------------------------------------------------------------------
 
 _ALLOWED_TABLES = ("env_readings", "bed_monitor_readings")
+
+# 用于区分床体两类设备的非空标记列，同时充当白名单防注入
+_RAW_MARKERS = ("bed_state", "accel_x", "motion_state", "alert_type")
 
 
 def _check_table(table: str) -> None:
@@ -430,6 +444,15 @@ def query_latest_bed(device_id: str | None = None, marker: str = "bed_state") ->
     return {column: value for column, value in zip(columns, row) if column != "id"}
 
 
+# 环境节点异常通道用占位值上报（温度/湿度 -999.0，光照 -1），
+# 历史曲线与统计必须剔除，否则会把曲线拉偏。
+_ENV_SENTINEL_SQL = {
+    "temperature": "temperature > -900",
+    "humidity": "humidity > -900",
+    "light": "light >= 0",
+}
+
+
 def query_history(
     device_id: str,
     table: str,
@@ -445,6 +468,8 @@ def query_history(
         f"SELECT {ts_expr} AS ts, {column} AS value FROM {table} "
         f"WHERE device_id = ? AND {column} IS NOT NULL"
     )
+    if table == "env_readings" and column in _ENV_SENTINEL_SQL:
+        sql += f" AND {_ENV_SENTINEL_SQL[column]}"
     params: list = [device_id]
     # 时间参数已由接口层归一成 UTC ISO 8601，可直接与存储值按字符串比较
     if start:
@@ -756,6 +781,43 @@ def bed_event_peak_mg(
             f"SELECT MAX(peak_mg) FROM bed_event WHERE {where}", params
         ).fetchone()
     return int(row[0]) if row and row[0] is not None else None
+
+
+def fetch_open_events() -> list[dict]:
+    """所有 end_time 为空的派生区间（可能属于已静默的设备）。"""
+    init_db()
+    with closing(_connect()) as conn:
+        cursor = conn.execute(
+            "SELECT id, device_id, kind, start_time FROM bed_event "
+            "WHERE end_time IS NULL ORDER BY start_time"
+        )
+        return _rows_to_dicts(cursor, cursor.fetchall())
+
+
+def last_raw_ts(device_id: str, marker: str) -> datetime | None:
+    """该设备某一类原始读数的最新时间（event_time 优先，缺失回退接收时间）。"""
+    if marker not in _RAW_MARKERS:
+        raise ValueError(f"不支持的标记列: {marker}")
+    init_db()
+    with closing(_connect()) as conn:
+        row = conn.execute(
+            f"SELECT MAX(COALESCE(event_time, received_at)) FROM bed_monitor_readings "
+            f"WHERE device_id = ? AND {marker} IS NOT NULL",
+            (device_id,),
+        ).fetchone()
+    if not row or not row[0]:
+        return None
+    return _parse_dt(row[0])
+
+
+def close_bed_event(event_id: int, end_time: str, duration_sec: int) -> None:
+    """把一条进行中的区间收口到指定结束时间。"""
+    init_db()
+    with closing(_connect()) as conn, conn:
+        conn.execute(
+            "UPDATE bed_event SET end_time = ?, duration_sec = ? WHERE id = ?",
+            (end_time, duration_sec, event_id),
+        )
 
 
 def query_latest_session(device_id: str) -> dict | None:

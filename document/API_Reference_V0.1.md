@@ -140,6 +140,8 @@ GET /api/v1/devices/{device_id}/latest
 | `last_event_at` | string | 该设备最后一次上报的事件时间（UTC） |
 | `last_received_at` | string | 后端最后一次收到该设备消息的时间 |
 | `env` | object \| null | 最新环境数据；床体设备为 `null` |
+| `env_health` | string \| null | 环境数据可用性：`ok` / `env_abnormal` / `sensor_fault` / `unknown`；床体设备为 `null` |
+| `env_status_text` | string \| null | 状态码的中文含义，如「传感器断线」 |
 | `bed` | object \| null | 最新床体数据；环境设备为 `null` |
 
 `env` 对象字段：
@@ -147,12 +149,14 @@ GET /api/v1/devices/{device_id}/latest
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `device_id` | string | 设备 ID |
-| `temperature` | number \| null | 温度（℃） |
-| `humidity` | number \| null | 湿度（%RH） |
-| `light` | number \| null | 光照（lux） |
-| `env_status` | number \| null | 环境节点状态 |
+| `temperature` | number \| null | 温度（℃）；**读取异常时为占位值 `-999.0`** |
+| `humidity` | number \| null | 湿度（%RH）；读取异常时为 `-999.0` |
+| `light` | number \| null | 光照（lux）；读取异常时为 `-1` |
+| `env_status` | number \| null | 环境节点状态码，见 3.10 |
 | `event_time` | string \| null | 平台事件时间（UTC） |
 | `received_at` | string | 后端接收时间（UTC） |
+
+> 本接口返回**原始值**，占位值不会替换。展示前请先看 `env_health` / `env_status`：非 `ok` 时对应数值不可信，应显示“异常”而非数值。
 
 `bed` 对象字段（两台设备共用同一结构，未上报的字段为 `null`）：
 
@@ -231,7 +235,8 @@ GET /api/v1/devices/{device_id}/history
 | `points` | array | 降采样后的点，`[{ "time": "...", "value": 26.5 }]` |
 
 - `points` 超过 `points` 参数时按分桶均值降采样；点数不足时原样返回。
-- 设备无数据时返回 200 + `count: 0` + 空数组，不报 404。
+- 环境三指标（`temperature` / `humidity` / `light`）已自动剔除占位值（`-999.0` / `-1`），`count` 与曲线都不包含异常帧。
+- 设备存在但该指标无有效数据时返回 200 + `count: 0`；设备从未上报返回 404。
 - `metric` 非法、时间格式错误、`start` 晚于 `end` 均返回 400。
 
 **示例**
@@ -278,13 +283,19 @@ GET /api/v1/bed/state
 |------|------|------|
 | `device_id` | string | 设备 ID，缺省时取压力板设备 |
 | `bed_state` | string \| null | 压力板上报的床位主状态原值：`OUT_BED` / `IN_BED_UNKNOWN` / `LYING` / `SITTING` / `UNKNOWN` |
-| `online` | boolean | 在线状态，按两侧中较新的**事件时间**判断 |
+| `online` | boolean | **床态来源是否在线**：有压力板数据时取压力板在线状态，否则退回加速度板 |
+| `pressure_online` | boolean | 压力板是否在线（床态的来源） |
+| `accel_online` | boolean | 加速度板是否在线 |
 | `last_event_at` | string | 两侧中较新的事件时间（UTC） |
 | `last_received_at` | string | 两侧中较新的后端接收时间 |
 | `pressure` | object \| null | 压力板最新一帧，无数据时为 `null` |
 | `accel` | object \| null | 加速度板最新一帧，无数据时为 `null` |
-| `current_session` | object \| null | 最近一段状态区间，60 秒内仍有效；字段为 `start_time`、`state`、`duration_sec` |
+| `current_session` | object \| null | 最近一段状态区间；字段为 `start_time`、`state`、`duration_sec`、`stale` |
 | `pending` | object \| null | 尚未成型的候选状态；字段为 `state`、`since`、`elapsed_sec`、`required_sec`、`confirm_at` |
+
+> `online` 不再取两侧最大值：压力板断线时即使加速度板还在上报，`online` 也是 `false`，否则会出现“设备在线但床态冻结”的误导。需要分别判断时看 `pressure_online` / `accel_online`。
+
+`current_session.stale` 为 `true` 表示压力板已静默、该区间尚未被后台收口，此时 `duration_sec` 冻结在最后一帧，不再按当前时间累加；约 15 秒后后台会把该区间正式关闭，`current_session` 随之变为 `null`。
 
 `pending` 只在“最新原始 `bed_state` 与已确认的 `current_session.state` 不一致”时出现，是**读接口临时计算**的结果，不会写入 `bed_event`。`elapsed_sec ≥ required_sec` 表示门槛已满足、等待下一轮派生落库；如果候选随后被判定为抖动，该字段会在下一次查询时自然消失。
 
@@ -529,14 +540,29 @@ GET /api/v1/env/comfort
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `level` | string | `good` / `warn` / `bad` / `unknown` |
-| `summary` | string | 一句话结论，如「现在可以睡」 |
+| `level` | string | 舒适度结论：`good` / `warn` / `bad` / `unknown` |
+| `health` | string | 数据可用性：`ok` / `env_abnormal` / `sensor_fault` / `unknown` |
+| `status` | number \| null | 原始 `env_status` 状态码 |
+| `status_text` | string | 状态码中文：正常 / 读取失败 / 超范围 / 跳变 / 传感器断线 |
+| `affected_sensors` | array | 受影响的传感器，如 `["SHT30（温湿度）"]` |
+| `summary` | string | 一句话结论，如「现在可以睡」或「传感器故障：…本帧数据不可信」 |
 | `items` | array | 四项判定，每项含 `key`、`label`、`value`、`unit`、`status`、`text`、`ideal` |
 | `issues` | array | 不合格项的可读描述，全部合格时为空数组 |
+| `unavailable` | array | 本帧不可用的通道名，如 `["室温"]` |
 | `online` | boolean | 该帧是否在 60 秒内 |
 | `event_time` / `received_at` | string \| null | 判定所依据的数据时间 |
 
-`items[].status` 与顶层 `level` 取值一致：`good` / `warn` / `bad` / `unknown`。全部四项都无数据时 `level` 为 `unknown`、结论为「数据不足，无法判定」。
+**状态码与展示语义**：
+
+| `env_status` | `health` | 含义 | 结论 `level` |
+|---|---|---|---|
+| 0 | `ok` | 正常，按数值判定舒适度 | 按阈值给出 |
+| 1 | `sensor_fault` | 读取失败（瞬时） | `bad` |
+| 2 / 3 | `env_abnormal` | 超范围 / 跳变，传感器未坏但数据不可信 | 至少 `warn` |
+| 4 | `sensor_fault` | 连续失败，传感器断线 | `bad` |
+| 缺失 | `unknown` | 无状态码 | `unknown` |
+
+`items[].status` 取值：`good` / `warn` / `bad` / `unknown`，另加 `invalid` 表示该通道本帧为占位值、不参与判定。占位值（温度/湿度 `-999.0`、光照 `-1`）不会参与阈值判断，也不会出现在 `issues` 中。
 
 ---
 
@@ -560,11 +586,13 @@ GET /api/v1/bed/overview
 | `bed.confirmed_state` | string \| null | 防抖确认后的稳定状态，无有效区间时为 `null` |
 | `bed.start_time` | string \| null | 当前区间开始时刻 |
 | `bed.duration_sec` | number \| null | 当前状态已持续秒数 |
+| `bed.stale` | boolean | `true` 表示压力板已静默，`duration_sec` 冻结在最后一帧 |
 | `bed.pending` | object \| null | 尚未成型的候选状态，字段同 `/bed/state` |
 | `env` | object \| null | 环境设备最新帧 + `comfort`（结构同 3.10），无环境设备时为 `null` |
-| `alert.active` | boolean | 当前是否有生效告警 |
+| `alert.active` | boolean | 当前是否有生效告警（压力板离线时恒为 `false`） |
 | `alert.reason` / `alert.start_time` / `alert.duration_sec` | — | 最近一条告警的原因、开始时间与持续时长 |
-| `online` | boolean | 床体是否在线（按事件时间） |
+| `online` | boolean | 床态来源是否在线：有压力板数据时取压力板，否则取加速度板 |
+| `pressure_online` / `accel_online` | boolean | 两块板各自的在线状态 |
 | `last_event_at` / `last_received_at` | string | 床体最后事件时间与接收时间 |
 
 > 这个接口只用于「一屏概览」，不返回压力板与加速度板的完整原始帧；需要逐字段值请调用 `/bed/state` 或 `/devices/{id}/latest`。
@@ -708,3 +736,5 @@ export default {
 | v0.5 | 2026-12-01 | `/bed/sessions` 的 `duration_sec` 改为 `in_bed_sec`（全量、排除离床）；`/bed/motion` 的 `motion_peak_mg` 改为全量峰值；`/bed/daily` 改为按设备组汇总并新增 `bed_group` |
 | v0.6 | 2026-12-01 | 新增 `/bed/alerts`；列表接口支持 `offset`；未知设备统一返回 404；时间参数与存储时间统一为 UTC，`date` 与 `start/end` 口径一致；`/bed/events` 不再返回内部 `id` |
 | v0.7 | 2026-12-01 | 新增 5 个业务接口：`/env/comfort`（BF-10）、`/bed/overview`（BF-14）、`/bed/timeline`（BF-16）、`/bed/out-of-bed`（BF-04）、`/bed/motion/recent`（BF-02） |
+| v0.8 | 2026-12-01 | `online` 改为按床态来源（压力板）判定，新增 `pressure_online` / `accel_online`；`current_session` 与 `bed` 新增 `stale`；静默设备的进行中区间由后台自动收口，不再出现无限增长的时长 |
+| v0.9 | 2026-12-01 | 环境节点占位值处理：历史曲线剔除 `-999.0` / `-1`；`/env/comfort` 按 `env_status` 区分「环境数据异常（2/3）」与「传感器故障（1/4）」，新增 `health`、`status_text`、`affected_sensors`、`unavailable`，通道状态新增 `invalid`；`latest` 新增 `env_health` / `env_status_text` |

@@ -343,7 +343,49 @@ def derive_all(force: bool = False) -> int:
         count = derive_device(device_id)
         logger.info("设备 %s 派生 %d 条区间（原始最大 id=%d）", device_id, count, max_id)
         total += count
+    total += close_stale_events()
     return total
+
+
+# 区间类型与其依赖的原始标记列
+_SOURCE_MARKER = {
+    "BED_SESSION": "bed_state",
+    "ALERT": "bed_state",
+    "MOTION_SEGMENT": "motion_state",
+}
+
+
+def close_stale_events() -> int:
+    """把设备静默后仍处于进行中的区间收口到最后一帧。
+
+    派生只在有新数据时触发。设备掉线后最后一个区间会一直保持
+    ``end_time = NULL``，接口按当前时间累加就会显示成“离床 N 小时”。
+    这里每轮兜底：最新原始帧距今超过 ``MAX_GAP_SEC`` 就关闭该区间。
+    """
+    now = _now()
+    cache: dict[tuple[str, str], datetime | None] = {}
+    closed = 0
+    for event in storage.fetch_open_events():
+        marker = _SOURCE_MARKER.get(event["kind"])
+        if marker is None:
+            continue
+        key = (event["device_id"], marker)
+        if key not in cache:
+            cache[key] = storage.last_raw_ts(event["device_id"], marker)
+        last_ts = cache[key]
+        if last_ts is None or (now - last_ts).total_seconds() <= MAX_GAP_SEC:
+            continue
+        started = _parse_ts(event["start_time"])
+        if started is None:
+            continue
+        end = last_ts if last_ts > started else started
+        storage.close_bed_event(
+            event["id"], _iso(end), max(0, int((end - started).total_seconds()))
+        )
+        closed += 1
+    if closed:
+        logger.info("设备静默，收口 %d 条未结束区间", closed)
+    return closed
 
 
 def _run_forever() -> None:
