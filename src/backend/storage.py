@@ -6,6 +6,7 @@ BedMonitor -> bed_monitor_readings  (压力板 14 项 + 加速度板 8 项，按
 存储位置默认是项目根目录的 data/iot.db，可用环境变量 SQLITE_PATH 覆盖。
 """
 
+import json
 import logging
 import os
 import sqlite3
@@ -120,6 +121,17 @@ CREATE TABLE IF NOT EXISTS derive_state (
     device_id    TEXT PRIMARY KEY,
     last_bed_id  INTEGER NOT NULL DEFAULT 0,
     derived_at   TEXT
+);
+
+-- 夜间报告缓存：同一设备同一晚只生成一次，避免重复调用大模型。
+CREATE TABLE IF NOT EXISTS bed_report (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id    TEXT NOT NULL,
+    report_date  TEXT NOT NULL,   -- 本地日期 YYYY-MM-DD，指“醒来那天”
+    payload      TEXT NOT NULL,   -- 完整响应 JSON
+    model        TEXT,            -- ai 模式的模型名，规则模式为 rules
+    created_at   TEXT NOT NULL,
+    UNIQUE (device_id, report_date)
 );
 """
 
@@ -896,3 +908,104 @@ def bed_daily_summary(device_id: str, start: str, end: str) -> dict:
         "motion_peak_mg": max(peaks) if peaks else None,
         "alert_count": len(alerts),
     }
+
+
+def env_stats(device_id: str, start: str, end: str) -> dict:
+    """环境指标聚合；占位值（-999.0 / -1）不参与统计。"""
+    init_db()
+    with closing(_connect()) as conn:
+        row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total,
+                COUNT(CASE WHEN temperature > -900 THEN 1 END) AS temp_count,
+                AVG(CASE WHEN temperature > -900 THEN temperature END) AS temp_avg,
+                MIN(CASE WHEN temperature > -900 THEN temperature END) AS temp_min,
+                MAX(CASE WHEN temperature > -900 THEN temperature END) AS temp_max,
+                COUNT(CASE WHEN humidity > -900 THEN 1 END) AS humid_count,
+                AVG(CASE WHEN humidity > -900 THEN humidity END) AS humid_avg,
+                COUNT(CASE WHEN light >= 0 THEN 1 END) AS light_count,
+                AVG(CASE WHEN light >= 0 THEN light END) AS light_avg,
+                COUNT(CASE WHEN light >= 0 AND light <= 10 THEN 1 END) AS light_dark_count,
+                COUNT(CASE WHEN env_status IN (1, 4) THEN 1 END) AS sensor_fault_count,
+                COUNT(CASE WHEN env_status IN (2, 3) THEN 1 END) AS env_abnormal_count
+              FROM env_readings
+             WHERE device_id = ?
+               AND COALESCE(event_time, received_at) >= ?
+               AND COALESCE(event_time, received_at) < ?
+            """,
+            (device_id, start, end),
+        ).fetchone()
+    keys = (
+        "total", "temp_count", "temp_avg", "temp_min", "temp_max",
+        "humid_count", "humid_avg", "light_count", "light_avg", "light_dark_count",
+        "sensor_fault_count", "env_abnormal_count",
+    )
+    return {key: row[index] for index, key in enumerate(keys)}
+
+
+def env_points(device_id: str, start: str, end: str) -> list[dict]:
+    """按时间顺序返回环境采样点，用于分桶与相关性计算。"""
+    init_db()
+    with closing(_connect()) as conn:
+        cursor = conn.execute(
+            "SELECT COALESCE(event_time, received_at) AS ts, temperature, humidity, light "
+            "FROM env_readings WHERE device_id = ? "
+            "AND COALESCE(event_time, received_at) >= ? "
+            "AND COALESCE(event_time, received_at) < ? ORDER BY ts",
+            (device_id, start, end),
+        )
+        return _rows_to_dicts(cursor, cursor.fetchall())
+
+
+def count_marker(device_id: str, marker: str, start: str, end: str) -> int:
+    """统计窗口内某类采样帧数，用于计算数据覆盖率。"""
+    if marker not in ("bed_state", "motion_state"):
+        raise ValueError(f"不支持的标记列: {marker}")
+    init_db()
+    with closing(_connect()) as conn:
+        return conn.execute(
+            f"SELECT COUNT(*) FROM bed_monitor_readings "
+            f"WHERE device_id = ? AND {marker} IS NOT NULL "
+            "AND COALESCE(event_time, received_at) >= ? "
+            "AND COALESCE(event_time, received_at) < ?",
+            (device_id, start, end),
+        ).fetchone()[0]
+
+
+def distinct_bed_dates(group: str) -> list[str]:
+    """返回该床出现过在床区间的日期（UTC 截断）集合，用于计算“第 N 晚”。"""
+    init_db()
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT substr(start_time, 1, 10) FROM bed_event "
+            "WHERE kind = 'BED_SESSION' AND device_id LIKE ?",
+            (f"{group}-%",),
+        ).fetchall()
+    return sorted(row[0] for row in rows)
+
+
+def get_report(device_id: str, report_date: str) -> dict | None:
+    init_db()
+    with closing(_connect()) as conn:
+        row = conn.execute(
+            "SELECT payload, model, created_at FROM bed_report "
+            "WHERE device_id = ? AND report_date = ?",
+            (device_id, report_date),
+        ).fetchone()
+    if row is None:
+        return None
+    return {"payload": json.loads(row[0]), "model": row[1], "created_at": row[2]}
+
+
+def save_report(device_id: str, report_date: str, payload: dict, model: str) -> None:
+    init_db()
+    now = _now()
+    with closing(_connect()) as conn, conn:
+        conn.execute(
+            "INSERT INTO bed_report (device_id, report_date, payload, model, created_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(device_id, report_date) DO UPDATE SET "
+            "payload = excluded.payload, model = excluded.model, created_at = excluded.created_at",
+            (device_id, report_date, json.dumps(payload, ensure_ascii=False), model, now),
+        )

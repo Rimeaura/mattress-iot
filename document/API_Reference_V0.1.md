@@ -49,6 +49,7 @@
 | GET | `/api/v1/bed/timeline` | 事件时间轴 |
 | GET | `/api/v1/bed/alerts` | 加工后的告警区间 |
 | GET | `/api/v1/bed/daily` | 按自然日汇总 |
+| GET | `/api/v1/bed/report` | 夜间报告：评分、结论、问题清单与证据 |
 | GET | `/api/v1/bed/events` | 原始体动上报记录 |
 
 > 规则配置（`/rules`）与控制记录（`/control-records`）接口已从后端移除，当前不可用。
@@ -682,6 +683,102 @@ GET /api/v1/bed/motion/recent
 
 ---
 
+### 3.15 夜间环境报告
+
+```
+GET /api/v1/bed/report
+```
+
+| 参数 | 位置 | 必填 | 说明 |
+|------|------|------|------|
+| `device_id` | query | 是 | 床体设备 ID，压力板或加速度板均可（后端按设备组归并） |
+| `date` | query | 否 | 报告日期 `YYYY-MM-DD`，指**醒来那天**，缺省为今天；最多可传明天，表示今晚正在进行的那一晚（此时 `partial=true`） |
+| `env_device_id` | query | 否 | 环境设备 ID，缺省自动选择最近上报的一台 |
+| `refresh` | query | 否 | `true` 时忽略缓存重新生成，默认 `false` |
+
+**统计窗口**：`date` 前一日 **18:00** 至当日 **08:00**（本地时区），换算成 UTC 返回。
+
+**响应 `data` 主要字段**：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `report_date` | string | 回显报告日期 |
+| `night_index` | number | 这是该设备的第几晚（按有数据的夜晚累计） |
+| `window` | object | 实际统计窗口 `{start, end}`（UTC） |
+| `partial` | boolean | `true` 表示本晚尚未结束，数据仍在累积 |
+| `score` | number \| null | 环境评分 0–100；覆盖率 <0.5 或在床 <30 分钟时为 `null` |
+| `headline` | string | 一句话结论 |
+| `narrative` | string | 概述，150 字以内 |
+| `issues` | array | 问题清单，见下表 |
+| `evidence` | array | 证据条目 `E-xx`，与 `issues[*].evidence` 对应 |
+| `metrics` | object | 在床时长、离床次数、体动、室温、光照、告警等计算值 |
+| `baseline` | object | 前 7 晚均值 `{nights, in_bed_sec, out_of_bed_count, motion_per_hour}` |
+| `compare` | object | 与基线的差值 `{in_bed_sec_delta, out_of_bed_count_delta, motion_ratio}` |
+| `correlation` | object | 30 分钟分桶相关系数 `{temperature_motion, light_motion}`，样本不足为 `null` |
+| `data_quality` | object | `{coverage, sensors, level}`，`level` 为 `ok` / `low` / `insufficient` |
+| `generated_by` | string | `ai` 表示大模型参与撰写，`rules` 表示规则文案 |
+| `model` | string | `ai` 模式为模型名，`rules` 模式为 `rules` |
+| `ai_error` | string \| null | 降级原因；未配置密钥时提示 `未配置 GLM_API_KEY` |
+| `cached` | boolean | 是否命中缓存 |
+| `generated_at` | string | 生成时间（UTC） |
+| `online` | boolean | 床体当前是否在线 |
+
+`issues` 单项：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `id` | string | 编号 `P-01`…`P-06` |
+| `title` | string | 问题标题 |
+| `window` | object \| null | 关联时间段，无明确时段时为 `null` |
+| `detail` | string | 原因分析 |
+| `suggestion` | string | 改善建议 |
+| `confidence` | number | 置信度 0–1，受数据覆盖率影响 |
+| `evidence` | string | 关联的证据编号，如 `E-TEMP` |
+
+**降级规则**：模型返回中出现事实里没有的数字，或出现血氧、心率、睡眠分期等本项目没有的指标时，该段文案作废，`generated_by` 回退为 `rules`，`ai_error` 给出原因。主模型返回 429 限流时按 `GLM_MODEL` → `glm-4-flash` → `glm-4.5-flash` 顺序换用，`model` 返回实际调用的模型名。问题清单始终由后端生成（编号、标题、证据一一对应），模型只写 `headline` 与 `narrative`。接口始终返回 200，不会因模型故障报错。
+
+**缓存**：同一设备同一 `date` 只生成一次，结果存在 `bed_report` 表；需要重新生成时传 `refresh=true`。
+
+**错误**：`date` 格式非法或晚于明天返回 **400**；设备从未上报返回 **404**；该晚没有任何读数返回 **404** `该日期还没有数据`（例如设备是昨晚之后才上线的）。
+
+示例：
+
+```http
+GET /api/v1/bed/report?device_id=6af2f0d1cbb0cf6bb9962729_bed-pressure
+```
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "report_date": "2026-12-01",
+    "night_index": 3,
+    "partial": false,
+    "score": 78,
+    "headline": "夜间室温偏高。",
+    "narrative": "在床 7 小时 50 分，离床 1 次，体动 14 段（约 1.8 次/小时），室温均值 25.0 ℃（24.0–27.9 ℃）。环境评分 78 分。",
+    "issues": [
+      {
+        "id": "P-01",
+        "title": "夜间室温偏高",
+        "window": { "start": "2026-11-30T14:30:00.000+00:00", "end": "2026-11-30T18:00:00.000+00:00" },
+        "detail": "夜间室温最高 27.9 ℃，均值 25.0 ℃。",
+        "confidence": 0.65,
+        "evidence": "E-TEMP",
+        "suggestion": "睡前把室温降到 26 ℃ 以下。"
+      }
+    ],
+    "generated_by": "rules",
+    "model": "rules",
+    "ai_error": "未配置 GLM_API_KEY",
+    "cached": false
+  }
+}
+```
+
+---
+
 ## 4. 错误响应参考
 
 ```json
@@ -741,3 +838,4 @@ export default {
 | v0.8 | 2026-12-01 | `online` 改为按床态来源（压力板）判定，新增 `pressure_online` / `accel_online`；`current_session` 与 `bed` 新增 `stale`；静默设备的进行中区间由后台自动收口，不再出现无限增长的时长 |
 | v0.9 | 2026-12-01 | 环境节点占位值处理：历史曲线剔除 `-999.0` / `-1`；`/env/comfort` 按 `env_status` 区分「环境数据异常（2/3）」与「传感器故障（1/4）」，新增 `health`、`status_text`、`affected_sensors`、`unavailable`，通道状态新增 `invalid`；`latest` 新增 `env_health` / `env_status_text` |
 | v0.10 | 2026-12-01 | `env_readings` 增加 `fan_status` 列（旧库自动迁移，历史行为 `NULL`）；`latest`、`/env/comfort`、`bed/overview` 的 `env` 均返回 `fan_status`，未知属性的警告随之消除 |
+| v0.11 | 2026-12-01 | 新增 `/bed/report` 夜间环境报告：评分、一句话结论、概述、问题清单（`P-01`–`P-06`）与证据链（`E-xx`）；指标与评分由后端计算，措辞可由 GLM 生成，模型输出不合规时自动降级为 `generated_by=rules`；结果按设备与日期缓存 |

@@ -52,12 +52,13 @@ flowchart TD
 | 数据入库 | 已实现 | 按服务写入两张宽表，自动建库建表；按 `device_id + event_time` 幂等去重，类型转换失败写 `NULL` 并告警 |
 | 设备发现 | 已实现 | 从真实上报中的 `device_id` 自动派生设备清单，无独立设备注册表 |
 | 在线状态 | 已实现 | 按设备**事件时间**判断，超过 60 秒判为离线；同时返回后端接收时间 |
-| 查询接口 | 已实现 | 设备、最新数据、历史、适宜度、卧床状态、看板、状态区间、体动片段、体动分桶、离床记录、时间轴、告警、日报，共 13 个 GET 接口 |
+| 查询接口 | 已实现 | 设备、最新数据、历史、适宜度、卧床状态、看板、状态区间、体动片段、体动分桶、离床记录、时间轴、告警、日报、夜间报告，共 14 个 GET 接口 |
 | 环境适宜度 | 已实现 | `/env/comfort` 按温 18–26 ℃、湿 40–60 %RH、光 ≤10 lux 逐项判定；占位值（`-999.0` / `-1`）不参与计算，按 `env_status` 区分「环境数据异常（2/3）」与「传感器故障（1/4）」；历史曲线自动剔除占位值 |
 | 异常响应 | 已实现 | 统一 `{code, message, data}`，参数错误 400、不存在 404、服务器错误 500 |
 | 真实在床判断 | 已实现（初版） | `bed_state` 直接取压力板上报的 `bedState`，不再用在线状态近似 |
 | 状态加工 | 已实现 | 后台每 15 秒把原始读数加工为 `bed_event`：状态区间（5s 进床 / 10s 离床防抖）、体动片段（5s 合并）、告警区间（10s 合并），超过 60 秒断档自动截断；设备静默超过 60 秒时，进行中的区间自动收口到最后一帧，不会出现「离床 N 小时」的假时长 |
 | 体动片段 | 已实现 | `/bed/motion` 返回合并后的动作片段；`/bed/events` 仍保留原始 MOVING 记录 |
+| 夜间报告 | 已实现 | `/bed/report` 输出评分、一句话结论、概述、问题清单（P-01–P-06）与证据链（E-xx）。指标、评分、问题全部由后端确定性计算，大模型只写结论与概述；未配置 `GLM_API_KEY`、调用失败或输出出现臆造指标时，自动降级为规则文案（`generated_by=rules`），接口始终可用；主模型被限流（429）时按 `GLM_MODEL` → `glm-4-flash` → `glm-4.5-flash` 自动换用；结果按设备与日期缓存 |
 | 传感器故障 | 已接入字段 | `sensorStatus` 已入库；压力板可能为 `ADC_FAULT`，加速度板当前恒为 `OK` |
 | 风扇闭环 | 未提供 | 当前无命令下发、规则引擎、控制记录或风扇接口 |
 
@@ -121,6 +122,9 @@ uv run python -m backend.derive
 | `SQLITE_PATH` | 否 | `data/iot.db` | SQLite 文件路径，支持绝对路径和 `~` |
 | `DERIVE_INTERVAL_SEC` | 否 | `15` | 后台把原始读数加工为 `bed_event` 的间隔秒数 |
 | `CORS_ORIGINS` | 否 | `*` | 允许跨域的前端来源，多个用英文逗号分隔 |
+| `GLM_API_KEY` | 夜间报告接入大模型时填写 | 空 | 智谱开放平台密钥，留空时报告使用规则文案 |
+| `GLM_MODEL` | 否 | `glm-4.7-flash` | 报告使用的模型名 |
+| `GLM_BASE_URL` | 否 | `https://open.bigmodel.cn/api/paas/v4` | 兼容 OpenAI 协议的接口地址 |
 
 > AccessKey / AccessCode 不是 IAM 的 AK/SK。凭证类型错误通常会导致 `amqp:unauthorized-access`。
 
@@ -197,6 +201,7 @@ uv run python -m backend.derive
 | GET | `/bed/timeline` | `device_id`、`start`、`end`、`limit` 可选 | 上下床、体动、告警合并成一条按时间排序的事件线 |
 | GET | `/bed/alerts` | `device_id`、`start`、`end`、`limit`、`offset` 可选 | 合并后的告警区间，含原因与持续时长 |
 | GET | `/bed/daily` | `device_id` 必填；`date` 可选 | 按自然日汇总整床（压力板 + 加速度板同组） |
+| GET | `/bed/report` | `device_id` 必填；`date`、`env_device_id`、`refresh` 可选 | 夜间报告：评分、结论、问题清单与证据；接大模型时由模型撰写措辞 |
 | GET | `/bed/events` | `device_id`、`start`、`end`、`limit` 可选 | 原始 `motionState = MOVING` 上报记录，默认最多 50 条 |
 
 历史指标白名单：
@@ -232,6 +237,7 @@ GET /api/v1/devices/env-01/history?metric=temperature&points=200
 项目根/
 ├── document/                         # 接口与方案文档
 │   ├── API_Reference_V0.1.md
+│   ├── 前端接口变更说明_V1.0.md
 │   ├── 系统方案设计_后端部分_V0.1.md
 │   └── Code_Changes_V0.1.md
 ├── src/backend/
@@ -239,6 +245,7 @@ GET /api/v1/devices/env-01/history?metric=temperature&points=200
 │   ├── amqp.py                       # AMQP 消费、消息解析与自动重连
 │   ├── derive.py                     # 原始读数加工：状态区间、体动片段、告警区间
 │   ├── storage.py                    # SQLite 表结构、入库与查询函数
+│   ├── report.py                     # 夜间报告：事实计算、评分、问题与证据、大模型措辞与降级
 │   └── routers/
 │       ├── api.py                    # /api/v1 前端查询接口
 │       └── iot.py                    # /iot/callback 备用签名校验入口
@@ -253,6 +260,7 @@ GET /api/v1/devices/env-01/history?metric=temperature&points=200
 | 文档 | 用途 |
 |------|------|
 | [前端接口文档](document/API_Reference_V0.1.md) | 查询接口的字段、参数、示例及前端接入注意事项 |
+| [前端接口变更说明](document/前端接口变更说明_V1.0.md) | 给前端的迁移清单：破坏性变更、语义变化、新增接口与联调检查项 |
 | [系统方案设计（后端部分）](document/系统方案设计_后端部分_V0.1.md) | 架构与模块划分、选型论证、接口与协议设计、创新点，可直接用于报告 |
 | [代码变更记录](document/Code_Changes_V0.1.md) | 风扇相关脚手架移除范围及当前实现边界 |
 

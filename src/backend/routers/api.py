@@ -5,12 +5,13 @@
 """
 
 import logging
+from datetime import date as Date
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
-from backend import storage
+from backend import report, storage
 from backend.derive import pending_transition
 
 logger = logging.getLogger("iot.api")
@@ -1003,3 +1004,37 @@ def bed_motion_recent(
             "buckets": buckets,
         }
     )
+
+
+@router.get("/bed/report")
+def bed_report(
+    device_id: str = Query(..., description="床体设备 ID，传压力板或加速度板均可"),
+    date: Optional[str] = Query(None, description="报告日期 YYYY-MM-DD（醒来那天），缺省为今天"),
+    env_device_id: Optional[str] = Query(None, description="环境设备 ID，缺省自动选择最近上报的一台"),
+    refresh: bool = Query(False, description="true 时忽略缓存重新生成"),
+):
+    """夜间环境报告：指标与问题清单由后端计算，措辞可由大模型生成。
+
+    ``generated_by`` 为 ``ai`` 表示大模型参与撰写，``rules`` 表示使用规则文案。
+    无论哪种模式，数字都来自后端计算，模型失败不影响接口可用。
+    """
+    _ensure_device(device_id)
+    if date:
+        try:
+            report_date = Date.fromisoformat(date)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="date 需为 YYYY-MM-DD")
+    else:
+        report_date = datetime.now().astimezone().date()
+    if report_date > datetime.now().astimezone().date() + timedelta(days=1):
+        # 允许明天：今晚 18:00 之后查“正在进行的那一晚”，此时 partial=true
+        raise HTTPException(status_code=400, detail="date 不能晚于明天")
+
+    try:
+        data = report.generate_report(device_id, report_date, env_device_id, refresh)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+
+    latest = storage.query_latest_bed(device_id)
+    data["online"] = _is_online(_last_event_at(latest)) if latest else False
+    return _ok(data)
