@@ -238,6 +238,7 @@ GET /api/v1/devices/env-01/history?metric=temperature&points=200
 ├── document/                         # 接口与方案文档
 │   ├── API_Reference_V0.1.md
 │   ├── 前端接口变更说明_V1.0.md
+│   ├── 前端AI报告接口说明_V1.0.md
 │   ├── 系统方案设计_后端部分_V0.1.md
 │   └── Code_Changes_V0.1.md
 ├── src/backend/
@@ -261,6 +262,7 @@ GET /api/v1/devices/env-01/history?metric=temperature&points=200
 |------|------|
 | [前端接口文档](document/API_Reference_V0.1.md) | 查询接口的字段、参数、示例及前端接入注意事项 |
 | [前端接口变更说明](document/前端接口变更说明_V1.0.md) | 给前端的迁移清单：破坏性变更、语义变化、新增接口与联调检查项 |
+| [前端 AI 报告接入说明](document/前端AI报告接口说明_V1.0.md) | `/bed/report` 的字段、界面映射、状态处理、参考代码与验收清单 |
 | [系统方案设计（后端部分）](document/系统方案设计_后端部分_V0.1.md) | 架构与模块划分、选型论证、接口与协议设计、创新点，可直接用于报告 |
 | [代码变更记录](document/Code_Changes_V0.1.md) | 风扇相关脚手架移除范围及当前实现边界 |
 
