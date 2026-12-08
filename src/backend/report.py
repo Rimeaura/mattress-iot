@@ -33,6 +33,10 @@ ACCEL_PERIOD_SEC = 2
 # 低于该覆盖率不给评分，避免用半截数据下结论
 MIN_COVERAGE = 0.5
 MIN_IN_BED_SEC = 1800
+# 规则文案可能是大模型限流/断网时的一次性降级结果，只短时缓存，给后续重试留机会
+RULES_CACHE_TTL_SEC = 600
+# 未配置密钥时规则文案是确定性的，可以长期缓存；其他降级原因才需要 TTL
+NO_KEY_ERROR = "未配置 GLM_API_KEY"
 # 判定阈值，与 /env/comfort 保持一致
 TEMP_IDEAL = (18.0, 26.0)
 TEMP_HOT = 27.0
@@ -305,7 +309,6 @@ def _collect_facts(device_id: str, report_date: Date, env_device_id: str | None,
     ]
     hot_points = [ts for ts in hot_points if ts]
 
-    temp_avg = env["temp_avg"] if env else None
     dark_ratio = None
     if env and env.get("light_count"):
         dark_ratio = env["light_dark_count"] / env["light_count"]
@@ -678,7 +681,7 @@ def _call_llm(facts: dict) -> tuple[dict | None, str | None, str | None]:
     """
     key = os.getenv("GLM_API_KEY") or os.getenv("ZHIPU_API_KEY")
     if not key:
-        return None, "未配置 GLM_API_KEY", None
+        return None, NO_KEY_ERROR, None
     base = os.getenv("GLM_BASE_URL", "https://open.bigmodel.cn/api/paas/v4").rstrip("/")
     primary = os.getenv("GLM_MODEL", "glm-4.7-flash")
     models = [primary] + [item for item in GLM_FALLBACKS if item != primary]
@@ -802,18 +805,42 @@ def build_report(device_id: str, report_date: Date, env_device_id: str | None = 
     return payload
 
 
+def _cache_stale(payload: dict, created_at: str, env_device_id: str | None) -> bool:
+    """缓存是否作废重算。
+
+    三种情况必须重算：未结束的夜晚（``partial``）、请求显式指定了另一台环境设备、
+    以及模型调用失败降级出的规则文案缓存超过 :data:`RULES_CACHE_TTL_SEC`。
+    """
+    if payload.get("partial"):
+        return True
+    if env_device_id is not None and payload.get("env_device_id") != env_device_id:
+        return True
+    if payload.get("generated_by") != "ai" and payload.get("ai_error") != NO_KEY_ERROR:
+        created = _parse(created_at)
+        if created is None:
+            return True
+        if (datetime.now(timezone.utc) - created).total_seconds() > RULES_CACHE_TTL_SEC:
+            return True
+    return False
+
+
 def generate_report(device_id: str, report_date: Date, env_device_id: str | None = None,
                     refresh: bool = False) -> dict:
     """优先返回缓存；``refresh=True`` 时重新计算并覆盖。"""
     if not refresh:
         cached = storage.get_report(device_id, report_date.isoformat())
-        if cached:
+        if cached and not _cache_stale(cached["payload"], cached["created_at"], env_device_id):
             data = dict(cached["payload"])
             data["cached"] = True
             data["generated_at"] = cached["created_at"]
             return data
+
     data = build_report(device_id, report_date, env_device_id)
-    storage.save_report(device_id, report_date.isoformat(), data, data.get("model") or "rules")
+    # 未结束的夜晚不落库，否则第二天早上再查拿到的还是半截数据
+    if not data["partial"]:
+        storage.save_report(
+            device_id, report_date.isoformat(), data, data.get("model") or "rules"
+        )
     data["cached"] = False
     data["generated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return data

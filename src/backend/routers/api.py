@@ -270,7 +270,7 @@ def _judge_light(value, invalid: bool = False) -> dict:
 
 def _co2_item() -> dict:
     # MH-Z19C 未接入，按 BF-09 要求显示“未启用”，不显示 0
-    return _comfort_item("co2", "CO₂", None, "ppm", "unknown", "未启用", f"≤1000 ppm")
+    return _comfort_item("co2", "CO₂", None, "ppm", "unknown", "未启用", "≤1000 ppm")
 
 
 def _comfort(record: Optional[dict]) -> dict:

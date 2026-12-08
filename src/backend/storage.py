@@ -11,7 +11,7 @@ import logging
 import os
 import sqlite3
 import threading
-from contextlib import closing
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -74,26 +74,8 @@ CREATE INDEX IF NOT EXISTS idx_bed_monitor_device_time
 CREATE INDEX IF NOT EXISTS idx_bed_device_ts
     ON bed_monitor_readings (device_id, COALESCE(event_time, received_at));
 
--- 幂等：同一设备同一事件时间只保留最早一行。先清理历史重复，再建唯一索引。
-DELETE FROM env_readings
- WHERE event_time IS NOT NULL
-   AND id NOT IN (
-       SELECT MIN(id) FROM env_readings
-        WHERE event_time IS NOT NULL
-        GROUP BY device_id, event_time
-   );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_env_device_event
-    ON env_readings (device_id, event_time);
-
-DELETE FROM bed_monitor_readings
- WHERE event_time IS NOT NULL
-   AND id NOT IN (
-       SELECT MIN(id) FROM bed_monitor_readings
-        WHERE event_time IS NOT NULL
-        GROUP BY device_id, event_time
-   );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_bed_monitor_device_event
-    ON bed_monitor_readings (device_id, event_time);
+-- 幂等：同一设备同一事件时间只保留一行。
+-- 去重与唯一索引改由 _migrate_unique_indexes() 一次性完成，避免每次启动全表扫描。
 
 -- 派生区间：由原始读数加工出的在床状态、体动片段与告警区间。
 CREATE TABLE IF NOT EXISTS bed_event (
@@ -120,7 +102,9 @@ CREATE INDEX IF NOT EXISTS idx_bed_event_kind_time
 CREATE TABLE IF NOT EXISTS derive_state (
     device_id    TEXT PRIMARY KEY,
     last_bed_id  INTEGER NOT NULL DEFAULT 0,
-    derived_at   TEXT
+    derived_at   TEXT,
+    state        TEXT,              -- 三台状态机的内部状态（JSON），增量加工用
+    rule_version TEXT               -- 规则版本变化时触发全量重建
 );
 
 -- 夜间报告缓存：同一设备同一晚只生成一次，避免重复调用大模型。
@@ -206,11 +190,29 @@ SERVICE_TABLES = {
 _init_lock = threading.Lock()
 _initialized = False
 
+# 每线程复用一个连接：sqlite3 连接不能跨线程共享，而一次看板请求会打好几次查询，
+# 每次新建连接既费时又要重复设 WAL（需要拿锁），容易和派生线程的写入互相阻塞。
+_local = threading.local()
+
 
 def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(_db_path(), timeout=5)
-    conn.execute("PRAGMA journal_mode=WAL")
+    """取当前线程的连接；数据库路径变化（如测试切换 SQLITE_PATH）时自动重开。"""
+    path = _db_path()
+    cached = getattr(_local, "connection", None)
+    if cached is not None:
+        if getattr(_local, "path", None) == path:
+            return cached
+        cached.close()
+    conn = sqlite3.connect(path, timeout=5)
+    _local.connection = conn
+    _local.path = path
     return conn
+
+
+@contextmanager
+def _connection():
+    """借出当前线程共享的连接，用完不关闭，交给进程退出回收。"""
+    yield _connect()
 
 
 def _now() -> str:
@@ -263,9 +265,12 @@ def init_db() -> None:
         db_path = _db_path()
         # 确保目录存在
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(_connect()) as conn, conn:
+        with _connection() as conn, conn:
+            # WAL 是库文件上的持久属性，进程内设置一次即可
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
             _migrate(conn)
+            _apply_migrations(conn)
         _initialized = True
         logger.info("SQLite 就绪: %s", db_path)
 
@@ -278,14 +283,83 @@ def _migrate(conn: sqlite3.Connection) -> None:
         logger.info("迁移：env_readings 增加 fan_status 列")
 
 
+# 表结构版本记录在 PRAGMA user_version 里；新增迁移时追加 (版本号, 函数)
+_SCHEMA_VERSION = 2
+
+
+def _migrate_unique_indexes(conn: sqlite3.Connection) -> None:
+    """一次性去重并建立 (device_id, event_time) 唯一索引。
+
+    这段 SQL 原先写在 SCHEMA 中，每次进程启动都要对两张表做全表去重，
+    数据量上来后启动会被明显拖慢；改成版本化迁移后只在升级时执行一次。
+    """
+    for table, index in (
+        ("env_readings", "ux_env_device_event"),
+        ("bed_monitor_readings", "ux_bed_monitor_device_event"),
+    ):
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (index,)
+        ).fetchone()
+        if exists:
+            # 索引已存在说明不可能有重复，跳过全表去重
+            continue
+        conn.execute(
+            f"DELETE FROM {table} WHERE event_time IS NOT NULL AND id NOT IN ("
+            f"SELECT MIN(id) FROM {table} WHERE event_time IS NOT NULL "
+            "GROUP BY device_id, event_time)"
+        )
+        conn.execute(
+            f"CREATE UNIQUE INDEX IF NOT EXISTS {index} ON {table} (device_id, event_time)"
+        )
+        logger.info("迁移：%s 去重并建立唯一索引 %s", table, index)
+
+
+def _migrate_derive_state(conn: sqlite3.Connection) -> None:
+    """给旧库的 derive_state 补增量加工所需的列。"""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(derive_state)")}
+    if "state" not in columns:
+        conn.execute("ALTER TABLE derive_state ADD COLUMN state TEXT")
+    if "rule_version" not in columns:
+        conn.execute("ALTER TABLE derive_state ADD COLUMN rule_version TEXT")
+    logger.info("迁移：derive_state 增加 state / rule_version 列")
+
+
+_MIGRATIONS = {1: _migrate_unique_indexes, 2: _migrate_derive_state}
+
+
+def _apply_migrations(conn: sqlite3.Connection) -> None:
+    """按 PRAGMA user_version 执行尚未应用的结构迁移。"""
+    current = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    if current >= _SCHEMA_VERSION:
+        return
+    for version in range(current + 1, _SCHEMA_VERSION + 1):
+        migration = _MIGRATIONS.get(version)
+        if migration is not None:
+            migration(conn)
+    conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+    logger.info("数据库结构已迁移到 v%d", _SCHEMA_VERSION)
+
+
 def _convert(value, conv):
     if value is None:
         return None
     try:
         return conv(value)
     except (TypeError, ValueError):
-        logger.warning("属性值 %r 无法转换为 %s，存 NULL", value, conv.__name__)
         return None
+
+
+# 固件新增字段或出现未知服务时，同一类问题只提醒一次，避免每条推送刷屏
+_warned_once: set[str] = set()
+_warn_lock = threading.Lock()
+
+
+def _warn_once(key: str, message: str, *args) -> None:
+    with _warn_lock:
+        if key in _warned_once:
+            return
+        _warned_once.add(key)
+    logger.warning(message, *args)
 
 
 def save_services(device_id: str, services: list[dict], event_time: str | None = None) -> int:
@@ -301,7 +375,12 @@ def save_services(device_id: str, services: list[dict], event_time: str | None =
         service_id = service.get("service_id")
         mapping = SERVICE_TABLES.get(service_id)
         if mapping is None:
-            logger.warning("未知服务 %s，跳过落库: %s", service_id, service.get("properties"))
+            _warn_once(
+                f"service:{service_id}",
+                "未知服务 %s，跳过落库: %.300s",
+                service_id,
+                service.get("properties"),
+            )
             continue
 
         table, columns = mapping
@@ -309,12 +388,27 @@ def save_services(device_id: str, services: list[dict], event_time: str | None =
         # 过滤掉未映射的属性
         unknown = set(properties) - set(columns)
         if unknown:
-            logger.warning("服务 %s 有未映射属性，已忽略: %s", service_id, ", ".join(sorted(unknown)))
+            names = ", ".join(sorted(unknown))
+            _warn_once(
+                f"props:{service_id}:{names}",
+                "服务 %s 有未映射属性，已忽略: %s",
+                service_id,
+                names,
+            )
 
-        row = {
-            col: _convert(properties.get(prop), conv)
-            for prop, (col, conv) in columns.items()
-        }
+        row = {}
+        for prop, (col, conv) in columns.items():
+            value = properties.get(prop)
+            row[col] = _convert(value, conv)
+            if value is not None and row[col] is None:
+                _warn_once(
+                    f"convert:{service_id}:{prop}",
+                    "服务 %s 属性 %s 的值 %r 无法按 %s 转换，存 NULL",
+                    service_id,
+                    prop,
+                    value,
+                    conv.__name__,
+                )
         row["device_id"] = device_id
         row["event_time"] = _normalize_ts(service.get("event_time") or event_time) or now
         row["received_at"] = now
@@ -323,7 +417,7 @@ def save_services(device_id: str, services: list[dict], event_time: str | None =
     if not pending:
         return 0
 
-    with closing(_connect()) as conn, conn:
+    with _connection() as conn, conn:
         inserted = 0
         for table, row in pending:
             placeholders = ", ".join("?" for _ in row)
@@ -334,9 +428,9 @@ def save_services(device_id: str, services: list[dict], event_time: str | None =
             inserted += cursor.rowcount
     skipped = len(pending) - inserted
     if skipped:
-        logger.info("已写入 %d 条服务记录，忽略 %d 条重复上报", inserted, skipped)
+        logger.debug("已写入 %d 条服务记录，忽略 %d 条重复上报", inserted, skipped)
     else:
-        logger.info("已写入 %d 条服务记录", inserted)
+        logger.debug("已写入 %d 条服务记录", inserted)
     return inserted
 
 
@@ -387,7 +481,7 @@ def query_devices() -> list[dict]:
         GROUP BY device_id
         ORDER BY last_event_at DESC
     """
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         rows = conn.execute(sql).fetchall()
     return [
         {
@@ -404,7 +498,7 @@ def query_devices() -> list[dict]:
 def device_exists(device_id: str) -> bool:
     """设备是否有过任何上报记录（当前没有注册表，只能由数据反推）。"""
     init_db()
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         for table in _ALLOWED_TABLES:
             row = conn.execute(
                 f"SELECT 1 FROM {table} WHERE device_id = ? LIMIT 1", (device_id,)
@@ -418,7 +512,7 @@ def query_latest(device_id: str, table: str) -> dict | None:
     """指定设备在某张宽表中最新的那条记录，不含自增 id。"""
     _check_table(table)
     init_db()
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         cursor = conn.execute(
             "SELECT * FROM "
             f"{table} WHERE device_id = ? "
@@ -447,7 +541,7 @@ def query_latest_bed(device_id: str | None = None, marker: str = "bed_state") ->
         sql += " AND device_id = ?"
         params.append(device_id)
     sql += " ORDER BY COALESCE(event_time, received_at) DESC, id DESC LIMIT 1"
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         cursor = conn.execute(sql, params)
         row = cursor.fetchone()
         if row is None:
@@ -491,7 +585,7 @@ def query_history(
         sql += f" AND {ts_expr} <= ?"
         params.append(end)
     sql += f" ORDER BY {ts_expr}, id"
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [{"time": ts, "value": value} for ts, value in rows]
 
@@ -519,7 +613,7 @@ def query_bed_events(
         where += f" AND {ts_expr} <= ?"
         params.append(end)
 
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         total = conn.execute(
             f"SELECT COUNT(*) FROM bed_monitor_readings WHERE {where}", params
         ).fetchone()[0]
@@ -587,7 +681,7 @@ def _parse_dt(value) -> datetime | None:
 def bed_device_watermarks() -> list[tuple[str, int]]:
     """每个床体设备在原始表中的最大 id，用于判断是否有新数据待加工。"""
     init_db()
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         rows = conn.execute(
             "SELECT device_id, MAX(id) FROM bed_monitor_readings GROUP BY device_id"
         ).fetchall()
@@ -596,11 +690,43 @@ def bed_device_watermarks() -> list[tuple[str, int]]:
 
 def get_derived_watermark(device_id: str) -> int:
     init_db()
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         row = conn.execute(
             "SELECT last_bed_id FROM derive_state WHERE device_id = ?", (device_id,)
         ).fetchone()
     return int(row[0]) if row else 0
+
+
+def get_derive_progress(device_id: str) -> dict | None:
+    """读取增量加工进度：已处理到的原始 id 与状态机状态的原始 JSON。
+
+    ``state_json`` 为 None 表示旧库还没跑过增量，调用方应退回全量重建。
+    """
+    init_db()
+    with _connection() as conn:
+        row = conn.execute(
+            "SELECT last_bed_id, state, rule_version FROM derive_state WHERE device_id = ?",
+            (device_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    return {"last_bed_id": int(row[0] or 0), "state_json": row[1], "rule_version": row[2]}
+
+
+def fetch_bed_rows_after(device_id: str, after_id: int) -> list[dict]:
+    """只取水位之后的新行，供增量加工使用（按入库顺序，调用方负责按时间排序）。"""
+    init_db()
+    sql = """
+        SELECT id, device_id, bed_state, alert_type, sensor_status,
+               motion_state, motion_peak_mg, motion_count_10s,
+               event_time, received_at
+        FROM bed_monitor_readings
+        WHERE device_id = ? AND id > ?
+        ORDER BY id
+    """
+    with _connection() as conn:
+        cursor = conn.execute(sql, (device_id, after_id))
+        return _rows_to_dicts(cursor, cursor.fetchall())
 
 
 def fetch_bed_rows(device_id: str) -> list[dict]:
@@ -614,7 +740,7 @@ def fetch_bed_rows(device_id: str) -> list[dict]:
         WHERE device_id = ?
         ORDER BY COALESCE(event_time, received_at), id
     """
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         cursor = conn.execute(sql, (device_id,))
         return _rows_to_dicts(cursor, cursor.fetchall())
 
@@ -633,18 +759,15 @@ def fetch_recent_bed_rows(device_id: str, seconds: int = 60) -> list[dict]:
         ORDER BY COALESCE(event_time, received_at) DESC, id DESC
         LIMIT 200
     """
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         cursor = conn.execute(sql, (device_id, since))
         rows = _rows_to_dicts(cursor, cursor.fetchall())
     rows.reverse()
     return rows
 
 
-def replace_bed_events(device_id: str, events: list[dict], last_bed_id: int) -> None:
-    """整设备替换派生区间：补传、乱序或规则变更后都能得到一致结果。"""
-    init_db()
-    now = _now()
-    rows = [
+def _event_rows(device_id: str, events: list[dict], now: str) -> list[tuple]:
+    return [
         (
             device_id,
             event["kind"],
@@ -660,7 +783,42 @@ def replace_bed_events(device_id: str, events: list[dict], last_bed_id: int) -> 
         )
         for event in events
     ]
-    with closing(_connect()) as conn, conn:
+
+
+# 增量 upsert：同一区间的起点不变，只更新结束时间、时长与峰值等可变字段
+_UPSERT_BED_EVENT = (
+    "INSERT INTO bed_event "
+    "(device_id, kind, start_time, end_time, duration_sec, state, "
+    " peak_mg, event_count, reason, rule_version, derived_at) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+    "ON CONFLICT(device_id, kind, start_time) DO UPDATE SET "
+    "end_time = excluded.end_time, duration_sec = excluded.duration_sec, "
+    "state = excluded.state, peak_mg = excluded.peak_mg, "
+    "event_count = excluded.event_count, reason = excluded.reason, "
+    "rule_version = excluded.rule_version, derived_at = excluded.derived_at"
+)
+
+
+def _write_progress(conn: sqlite3.Connection, device_id: str, last_bed_id: int,
+                    state_json: str | None, rule_version: str | None, now: str) -> None:
+    conn.execute(
+        "INSERT INTO derive_state (device_id, last_bed_id, derived_at, state, rule_version) "
+        "VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(device_id) DO UPDATE SET "
+        "last_bed_id = excluded.last_bed_id, derived_at = excluded.derived_at, "
+        "state = excluded.state, rule_version = excluded.rule_version",
+        (device_id, last_bed_id, now, state_json, rule_version),
+    )
+
+
+def replace_bed_events(device_id: str, events: list[dict], last_bed_id: int,
+                       state_json: str | None = None,
+                       rule_version: str | None = None) -> None:
+    """整设备替换派生区间：补传、乱序或规则变更后都能得到一致结果。"""
+    init_db()
+    now = _now()
+    rows = _event_rows(device_id, events, now)
+    with _connection() as conn, conn:
         conn.execute("DELETE FROM bed_event WHERE device_id = ?", (device_id,))
         if rows:
             conn.executemany(
@@ -670,12 +828,23 @@ def replace_bed_events(device_id: str, events: list[dict], last_bed_id: int) -> 
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
-        conn.execute(
-            "INSERT INTO derive_state (device_id, last_bed_id, derived_at) VALUES (?, ?, ?) "
-            "ON CONFLICT(device_id) DO UPDATE SET "
-            "last_bed_id = excluded.last_bed_id, derived_at = excluded.derived_at",
-            (device_id, last_bed_id, now),
-        )
+        _write_progress(conn, device_id, last_bed_id, state_json, rule_version, now)
+
+
+def upsert_bed_events(device_id: str, events: list[dict], last_bed_id: int,
+                      state_json: str, rule_version: str) -> None:
+    """增量写入：只 upsert 本轮涉及的区间，其余历史区间保持原样。
+
+    未结束的区间会带着 ``end_time = NULL`` 的时长快照反复写入，
+    靠 ``UNIQUE(device_id, kind, start_time)`` 原地更新，不会产生重复行。
+    """
+    init_db()
+    now = _now()
+    rows = _event_rows(device_id, events, now)
+    with _connection() as conn, conn:
+        if rows:
+            conn.executemany(_UPSERT_BED_EVENT, rows)
+        _write_progress(conn, device_id, last_bed_id, state_json, rule_version, now)
 
 
 def _derived_where(device_id: str | None, kind: str, start: str | None, end: str | None):
@@ -719,7 +888,7 @@ def query_derived_events(
         raise ValueError(f"不支持的派生类型: {kind}")
     init_db()
     where, params = _derived_where(device_id, kind, start, end)
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         total = conn.execute(
             f"SELECT COUNT(*) FROM bed_event WHERE {where}", params
         ).fetchone()[0]
@@ -750,7 +919,7 @@ def bed_event_list(
         where, params = _group_where(group, kind, start, end)
     else:
         where, params = _derived_where(device_id, kind, start, end)
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         cursor = conn.execute(
             f"SELECT {_BED_EVENT_SELECT} FROM bed_event WHERE {where} "
             "ORDER BY start_time, id",
@@ -770,7 +939,7 @@ def bed_event_spans(
         raise ValueError(f"不支持的派生类型: {kind}")
     init_db()
     where, params = _derived_where(device_id, kind, start, end)
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         rows = conn.execute(
             f"SELECT start_time, end_time, state FROM bed_event WHERE {where}", params
         ).fetchall()
@@ -788,7 +957,7 @@ def bed_event_peak_mg(
         raise ValueError(f"不支持的派生类型: {kind}")
     init_db()
     where, params = _derived_where(device_id, kind, start, end)
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         row = conn.execute(
             f"SELECT MAX(peak_mg) FROM bed_event WHERE {where}", params
         ).fetchone()
@@ -798,7 +967,7 @@ def bed_event_peak_mg(
 def fetch_open_events() -> list[dict]:
     """所有 end_time 为空的派生区间（可能属于已静默的设备）。"""
     init_db()
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         cursor = conn.execute(
             "SELECT id, device_id, kind, start_time FROM bed_event "
             "WHERE end_time IS NULL ORDER BY start_time"
@@ -811,7 +980,7 @@ def last_raw_ts(device_id: str, marker: str) -> datetime | None:
     if marker not in _RAW_MARKERS:
         raise ValueError(f"不支持的标记列: {marker}")
     init_db()
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         row = conn.execute(
             f"SELECT MAX(COALESCE(event_time, received_at)) FROM bed_monitor_readings "
             f"WHERE device_id = ? AND {marker} IS NOT NULL",
@@ -825,7 +994,7 @@ def last_raw_ts(device_id: str, marker: str) -> datetime | None:
 def close_bed_event(event_id: int, end_time: str, duration_sec: int) -> None:
     """把一条进行中的区间收口到指定结束时间。"""
     init_db()
-    with closing(_connect()) as conn, conn:
+    with _connection() as conn, conn:
         conn.execute(
             "UPDATE bed_event SET end_time = ?, duration_sec = ? WHERE id = ?",
             (end_time, duration_sec, event_id),
@@ -835,7 +1004,7 @@ def close_bed_event(event_id: int, end_time: str, duration_sec: int) -> None:
 def query_latest_session(device_id: str) -> dict | None:
     """某设备最近的一段在床状态区间。"""
     init_db()
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         cursor = conn.execute(
             f"SELECT {_BED_EVENT_SELECT} FROM bed_event "
             "WHERE device_id = ? AND kind = 'BED_SESSION' "
@@ -859,7 +1028,7 @@ def bed_daily_summary(device_id: str, start: str, end: str) -> dict:
     range_start = _parse_dt(start)
     range_end = _parse_dt(end)
     group = bed_group(device_id)
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         def fetch(kind: str) -> list[dict]:
             where, params = _group_where(group, kind, start, end)
             cursor = conn.execute(
@@ -913,7 +1082,7 @@ def bed_daily_summary(device_id: str, start: str, end: str) -> dict:
 def env_stats(device_id: str, start: str, end: str) -> dict:
     """环境指标聚合；占位值（-999.0 / -1）不参与统计。"""
     init_db()
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         row = conn.execute(
             """
             SELECT
@@ -947,7 +1116,7 @@ def env_stats(device_id: str, start: str, end: str) -> dict:
 def env_points(device_id: str, start: str, end: str) -> list[dict]:
     """按时间顺序返回环境采样点，用于分桶与相关性计算。"""
     init_db()
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         cursor = conn.execute(
             "SELECT COALESCE(event_time, received_at) AS ts, temperature, humidity, light "
             "FROM env_readings WHERE device_id = ? "
@@ -963,7 +1132,7 @@ def count_marker(device_id: str, marker: str, start: str, end: str) -> int:
     if marker not in ("bed_state", "motion_state"):
         raise ValueError(f"不支持的标记列: {marker}")
     init_db()
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         return conn.execute(
             f"SELECT COUNT(*) FROM bed_monitor_readings "
             f"WHERE device_id = ? AND {marker} IS NOT NULL "
@@ -976,7 +1145,7 @@ def count_marker(device_id: str, marker: str, start: str, end: str) -> int:
 def distinct_bed_dates(group: str) -> list[str]:
     """返回该床出现过在床区间的日期（UTC 截断）集合，用于计算“第 N 晚”。"""
     init_db()
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         rows = conn.execute(
             "SELECT DISTINCT substr(start_time, 1, 10) FROM bed_event "
             "WHERE kind = 'BED_SESSION' AND device_id LIKE ?",
@@ -987,7 +1156,7 @@ def distinct_bed_dates(group: str) -> list[str]:
 
 def get_report(device_id: str, report_date: str) -> dict | None:
     init_db()
-    with closing(_connect()) as conn:
+    with _connection() as conn:
         row = conn.execute(
             "SELECT payload, model, created_at FROM bed_report "
             "WHERE device_id = ? AND report_date = ?",
@@ -1001,7 +1170,7 @@ def get_report(device_id: str, report_date: str) -> dict | None:
 def save_report(device_id: str, report_date: str, payload: dict, model: str) -> None:
     init_db()
     now = _now()
-    with closing(_connect()) as conn, conn:
+    with _connection() as conn, conn:
         conn.execute(
             "INSERT INTO bed_report (device_id, report_date, payload, model, created_at) "
             "VALUES (?, ?, ?, ?, ?) "

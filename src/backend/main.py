@@ -13,12 +13,14 @@ from backend.derive import start_deriver
 from backend.routers.api import router as api_router
 from backend.routers.iot import router as iot_router
 
+logger = logging.getLogger("iot.main")
+
+# 默认 INFO 只留异常与状态变化；需要逐条上报明细联调时设 LOG_LEVEL=DEBUG
+_log_level = getattr(logging, os.getenv("LOG_LEVEL", "INFO").strip().upper(), logging.INFO)
 logging.basicConfig(
-    level=logging.INFO,
+    level=_log_level,
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
-
-logger = logging.getLogger("iot.main")
 
 
 @asynccontextmanager

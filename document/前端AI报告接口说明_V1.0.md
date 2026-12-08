@@ -331,6 +331,7 @@ export function toViewModel(data) {
 - 进入页面时**不要**带 `refresh`，命中缓存秒开。
 - 用户点"重新分析"再传 `refresh=true`，按钮期间禁用，避免并发触发 429。
 - 报告按天变化，不要放进首页 3 秒轮询。
+- `partial=true`（当晚还没结束）的结果不会被缓存，所以前一次 `cached=true`、后一次变成 `cached=false` 属正常：说明当晚已结束，后端在按完整数据重算。前端可以按 `partial` 决定是否在标题旁标注"数据仍在累积"。
 
 ---
 

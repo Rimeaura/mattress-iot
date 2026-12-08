@@ -11,8 +11,14 @@
 
 最近一段区间在数据仍然新鲜时以 end_time=NULL 表示"进行中"。
 本模块只依赖原始两表，derived 结果可随时全量重建。
+
+增量加工：三台状态机的内部状态（当前区间、候选状态、最后处理时间）序列化进
+``derive_state.state``，每轮只读水位之后的新行并 upsert 受影响的区间。出现早于
+水位的补传数据、规则版本变化、或旧库没有状态时，自动退回全量重建，保证结果与
+全量重算一致。
 """
 
+import json
 import logging
 import os
 import threading
@@ -24,6 +30,8 @@ from backend import storage
 logger = logging.getLogger("iot.derive")
 
 RULE_VERSION = "v1"
+# 状态序列化格式版本；结构变化时递增，旧状态会被丢弃并触发全量重建
+STATE_VERSION = 1
 
 ENTER_BED_SEC = 5
 EXIT_BED_SEC = 10
@@ -108,17 +116,140 @@ def _alert_event(current, end=None, last_seen=None) -> dict:
     }
 
 
-def _bed_sessions(rows: list[dict]) -> list[dict]:
+def _empty_state() -> dict:
+    """三台状态机的初始状态，全量重建与首轮增量共用。"""
+    return {
+        "version": STATE_VERSION,
+        "last_ts": None,
+        "sessions": {
+            "stable": None,
+            "current": None,
+            "candidate": None,
+            "candidate_since": None,
+            "last_ts": None,
+        },
+        "motions": {"current": None, "last_moving": None, "last_ts": None},
+        "alerts": {"current": None, "last_ts": None},
+    }
+
+
+def _iso_or_none(value) -> str | None:
+    return _iso(value) if isinstance(value, datetime) else None
+
+
+def _state_to_json(state: dict) -> str:
+    """把状态机状态序列化成 JSON，供 derive_state.state 持久化。"""
+    sessions, motions, alerts = state["sessions"], state["motions"], state["alerts"]
+    session, motion, alert = sessions["current"], motions["current"], alerts["current"]
+    return json.dumps(
+        {
+            "version": STATE_VERSION,
+            "last_ts": _iso_or_none(state["last_ts"]),
+            "sessions": {
+                "stable": sessions["stable"],
+                "current": None
+                if session is None
+                else {"start": _iso(session["start"]), "state": session["state"]},
+                "candidate": sessions["candidate"],
+                "candidate_since": _iso_or_none(sessions["candidate_since"]),
+                "last_ts": _iso_or_none(sessions["last_ts"]),
+            },
+            "motions": {
+                "current": None
+                if motion is None
+                else {
+                    "start": _iso(motion["start"]),
+                    "end": _iso(motion["end"]),
+                    "peak": motion["peak"],
+                    "count": motion["count"],
+                },
+                "last_moving": _iso_or_none(motions["last_moving"]),
+                "last_ts": _iso_or_none(motions["last_ts"]),
+            },
+            "alerts": {
+                "current": None
+                if alert is None
+                else {
+                    "start": _iso(alert["start"]),
+                    "end": _iso(alert["end"]),
+                    "reason": alert["reason"],
+                },
+                "last_ts": _iso_or_none(alerts["last_ts"]),
+            },
+        },
+        ensure_ascii=False,
+    )
+
+
+def _state_from_json(text) -> dict | None:
+    """还原状态；版本不符或结构损坏时返回 None，由调用方全量重建。"""
+    try:
+        payload = json.loads(text)
+        if payload.get("version") != STATE_VERSION:
+            return None
+        session = payload["sessions"]["current"]
+        motion = payload["motions"]["current"]
+        alert = payload["alerts"]["current"]
+        state = {
+            "version": STATE_VERSION,
+            "last_ts": _parse_ts(payload.get("last_ts")),
+            "sessions": {
+                "stable": payload["sessions"]["stable"],
+                "current": None
+                if session is None
+                else {"start": _parse_ts(session["start"]), "state": session["state"]},
+                "candidate": payload["sessions"]["candidate"],
+                "candidate_since": _parse_ts(payload["sessions"].get("candidate_since")),
+                "last_ts": _parse_ts(payload["sessions"].get("last_ts")),
+            },
+            "motions": {
+                "current": None
+                if motion is None
+                else {
+                    "start": _parse_ts(motion["start"]),
+                    "end": _parse_ts(motion["end"]),
+                    "peak": motion["peak"],
+                    "count": motion["count"],
+                },
+                "last_moving": _parse_ts(payload["motions"].get("last_moving")),
+                "last_ts": _parse_ts(payload["motions"].get("last_ts")),
+            },
+            "alerts": {
+                "current": None
+                if alert is None
+                else {
+                    "start": _parse_ts(alert["start"]),
+                    "end": _parse_ts(alert["end"]),
+                    "reason": alert["reason"],
+                },
+                "last_ts": _parse_ts(payload["alerts"].get("last_ts")),
+            },
+        }
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    for key in ("sessions", "motions", "alerts"):
+        current = state[key]["current"]
+        if current is not None and current.get("start") is None:
+            return None
+    return state
+
+
+def _session_step(state: dict, rows: list[dict]) -> list[dict]:
+    """在床状态机：就地推进 ``state``，返回本轮产生/更新的区间。
+
+    末尾的当前区间总是返回一次快照（end_time 为 NULL 表示进行中），
+    增量模式下靠 upsert 原地更新时长。
+    """
     events: list[dict] = []
-    stable = None
-    candidate = None
-    candidate_since = None
-    current = None
-    last_ts = None
+    stable = state["stable"]
+    current = state["current"]
+    candidate = state["candidate"]
+    candidate_since = state["candidate_since"]
+    last_ts = state["last_ts"]
 
     for row in rows:
-        state = (row.get("bed_state") or "").strip().upper()
-        if not state:
+        name = (row.get("bed_state") or "").strip().upper()
+        if not name:
             continue
         ts = _row_ts(row)
         if ts is None:
@@ -131,15 +262,15 @@ def _bed_sessions(rows: list[dict]) -> list[dict]:
             candidate_since = None
 
         if stable is None:
-            stable = state
-            current = {"start": ts, "state": state}
-        elif state == stable:
+            stable = name
+            current = {"start": ts, "state": name}
+        elif name == stable:
             candidate = candidate_since = None
         else:
-            if candidate != state:
-                candidate = state
+            if candidate != name:
+                candidate = name
                 candidate_since = ts
-            if state == "OUT_BED":
+            if name == "OUT_BED":
                 required = EXIT_BED_SEC
             elif stable == "OUT_BED":
                 required = ENTER_BED_SEC
@@ -148,8 +279,8 @@ def _bed_sessions(rows: list[dict]) -> list[dict]:
             if (ts - candidate_since).total_seconds() >= required:
                 if current is not None:
                     events.append(_session_event(current["start"], candidate_since, current["state"]))
-                stable = state
-                current = {"start": candidate_since, "state": state}
+                stable = name
+                current = {"start": candidate_since, "state": name}
                 candidate = candidate_since = None
 
         last_ts = ts
@@ -159,14 +290,23 @@ def _bed_sessions(rows: list[dict]) -> list[dict]:
             events.append(_session_event(current["start"], None, current["state"], last_seen=last_ts))
         else:
             events.append(_session_event(current["start"], last_ts, current["state"]))
+
+    state.update(
+        stable=stable,
+        current=current,
+        candidate=candidate,
+        candidate_since=candidate_since,
+        last_ts=last_ts,
+    )
     return events
 
 
-def _motion_segments(rows: list[dict]) -> list[dict]:
+def _motion_step(state: dict, rows: list[dict]) -> list[dict]:
+    """体动片段状态机：相邻 MOVING 间隔 ≤5 秒合并为一次动作。"""
     events: list[dict] = []
-    current = None
-    last_moving = None
-    last_ts = None
+    current = state["current"]
+    last_moving = state["last_moving"]
+    last_ts = state["last_ts"]
 
     for row in rows:
         motion = (row.get("motion_state") or "").strip().upper()
@@ -208,13 +348,16 @@ def _motion_segments(rows: list[dict]) -> list[dict]:
             events.append(_motion_event(current, None, last_seen=last_moving))
         else:
             events.append(_motion_event(current, last_moving or current["end"]))
+
+    state.update(current=current, last_moving=last_moving, last_ts=last_ts)
     return events
 
 
-def _alerts(rows: list[dict]) -> list[dict]:
+def _alert_step(state: dict, rows: list[dict]) -> list[dict]:
+    """告警状态机：相同原因间隔 ≤10 秒合并，reason 为 None 时关闭。"""
     events: list[dict] = []
-    current = None
-    last_ts = None
+    current = state["current"]
+    last_ts = state["last_ts"]
 
     for row in rows:
         # 只处理压力板的帧，避免加速度板的空 alert 字段把告警区间切断
@@ -260,16 +403,25 @@ def _alerts(rows: list[dict]) -> list[dict]:
             events.append(_alert_event(current, None, last_seen=current["end"]))
         else:
             events.append(_alert_event(current, current["end"]))
+
+    state.update(current=current, last_ts=last_ts)
+    return events
+
+
+def _apply_step(state: dict, rows: list[dict]) -> list[dict]:
+    """把一批原始读数喂给三台状态机，返回本轮需要落库的区间。"""
+    events = _session_step(state["sessions"], rows)
+    events += _motion_step(state["motions"], rows)
+    events += _alert_step(state["alerts"], rows)
+    timestamps = [ts for ts in (_row_ts(row) for row in rows) if ts is not None]
+    if timestamps:
+        state["last_ts"] = max(timestamps)
     return events
 
 
 def build_events(rows: list[dict]) -> list[dict]:
-    """从原始床体读数生成全部派生区间。"""
-    ordered = _ordered(rows)
-    events = _bed_sessions(ordered)
-    events += _motion_segments(ordered)
-    events += _alerts(ordered)
-    return events
+    """从原始床体读数全量生成派生区间（含未结束区间的快照）。"""
+    return _apply_step(_empty_state(), _ordered(rows))
 
 
 def pending_transition(device_id: str, confirmed_state: str | None) -> dict | None:
@@ -324,13 +476,45 @@ def pending_transition(device_id: str, confirmed_state: str | None) -> dict | No
     }
 
 
-def derive_device(device_id: str, rows: list[dict] | None = None) -> int:
-    """重算单个设备的全部派生区间，返回区间条数。"""
-    if rows is None:
-        rows = storage.fetch_bed_rows(device_id)
-    events = build_events(rows)
-    last_id = max((row.get("id") or 0 for row in rows), default=0)
-    storage.replace_bed_events(device_id, events, last_id)
+def derive_device(device_id: str, force: bool = False) -> int:
+    """增量加工单个设备，返回本轮写入的区间条数。
+
+    只读取水位之后的新行；以下情况退回全量重建，保证与全量重算结果一致：
+    显式 ``force``、旧库没有状态、规则或状态格式版本变化、出现早于水位的
+    补传/乱序数据（继续增量会把这段数据接到错误的时间线上）。
+    """
+    progress = None if force else storage.get_derive_progress(device_id)
+    state = _state_from_json(progress["state_json"]) if progress else None
+    if progress is None or state is None or progress["rule_version"] != RULE_VERSION:
+        return _rebuild_device(device_id)
+
+    rows = storage.fetch_bed_rows_after(device_id, progress["last_bed_id"])
+    if not rows:
+        return 0
+    ordered = _ordered(rows)
+    first_ts = _row_ts(ordered[0])
+    watermark_ts = state["last_ts"]
+    if first_ts is not None and watermark_ts is not None and first_ts < watermark_ts:
+        logger.info("设备 %s 出现早于水位的补传数据，回退全量重建", device_id)
+        return _rebuild_device(device_id)
+
+    events = _apply_step(state, ordered)
+    last_id = max(int(row["id"]) for row in ordered)
+    storage.upsert_bed_events(device_id, events, last_id, _state_to_json(state), RULE_VERSION)
+    return len(events)
+
+
+def _rebuild_device(device_id: str) -> int:
+    """全量重算：读全部原始行重建状态机，整体替换区间并保存状态。"""
+    rows = storage.fetch_bed_rows(device_id)
+    ordered = _ordered(rows)
+    state = _empty_state()
+    events = _apply_step(state, ordered)
+    last_id = max((int(row.get("id") or 0) for row in ordered), default=0)
+    storage.replace_bed_events(
+        device_id, events, last_id, _state_to_json(state), RULE_VERSION
+    )
+    logger.debug("设备 %s 全量重建 %d 条区间", device_id, len(events))
     return len(events)
 
 
@@ -340,8 +524,9 @@ def derive_all(force: bool = False) -> int:
     for device_id, max_id in storage.bed_device_watermarks():
         if not force and max_id <= storage.get_derived_watermark(device_id):
             continue
-        count = derive_device(device_id)
-        logger.info("设备 %s 派生 %d 条区间（原始最大 id=%d）", device_id, count, max_id)
+        count = derive_device(device_id, force=force)
+        # 每 15 秒一轮，逐轮回显只会淹没其他日志
+        logger.debug("设备 %s 派生 %d 条区间（原始最大 id=%d）", device_id, count, max_id)
         total += count
     total += close_stale_events()
     return total

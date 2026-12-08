@@ -93,7 +93,8 @@ def handle_message(body) -> None:
     header = notify.get("header") or {}
     device_id = data.get("device_id") or header.get("device_id")
 
-    logger.info(
+    # 每条推送打一条日志：上报周期 2 秒，INFO 级别会被逐条明细淹没
+    logger.debug(
         "收到推送 resource=%s event=%s device=%s",
         data.get("resource"),
         data.get("event"),
@@ -106,11 +107,11 @@ def handle_message(body) -> None:
         services = [{"service_id": None, "properties": data["payload"]}]
 
     if not services:
-        logger.info("未解析到 services，原始消息: %.1000s", json.dumps(data, ensure_ascii=False))
+        logger.warning("未解析到 services，原始消息: %.1000s", json.dumps(data, ensure_ascii=False))
         return
 
     for service in services:
-        logger.info(
+        logger.debug(
             "service=%s properties=%s",
             service.get("service_id"),
             service.get("properties"),
