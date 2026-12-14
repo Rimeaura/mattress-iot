@@ -539,7 +539,7 @@ GET /api/v1/env/comfort
 |------|------|------|------|
 | `device_id` | query | 是 | 环境设备 ID |
 
-判定阈值：室温 18–26 ℃ 适宜、26–27 ℃ 略热、>27 ℃ 偏热；湿度 40–60 %RH；光照 ≤10 lux 为暗；CO₂ 未接入，固定为「未启用」。
+判定阈值：室温 18–26 ℃ 适宜、26–27 ℃ 略热、>27 ℃ 偏热；湿度 40–60 %RH；光照 ≤10 lux 为暗。本版本只采集温度、湿度、光照三项，不含 CO₂。
 
 **响应 `data`**：
 
@@ -551,7 +551,7 @@ GET /api/v1/env/comfort
 | `status_text` | string | 状态码中文：正常 / 读取失败 / 超范围 / 跳变 / 传感器断线 |
 | `affected_sensors` | array | 受影响的传感器，如 `["SHT30（温湿度）"]` |
 | `summary` | string | 一句话结论，如「现在可以睡」或「传感器故障：…本帧数据不可信」 |
-| `items` | array | 四项判定，每项含 `key`、`label`、`value`、`unit`、`status`、`text`、`ideal` |
+| `items` | array | 三项判定（温度、湿度、光照），每项含 `key`、`label`、`value`、`unit`、`status`、`text`、`ideal` |
 | `issues` | array | 不合格项的可读描述，全部合格时为空数组 |
 | `unavailable` | array | 本帧不可用的通道名，如 `["室温"]` |
 | `fan_status` | number \| null | 风扇状态：0 关 / 1 开；未上报时为 `null` |
@@ -924,6 +924,48 @@ GET /api/v1/bed/analysis?device_id=&date=&env_device_id=
 
 ---
 
+### 3.19 体动次数分日统计
+
+```
+GET /api/v1/bed/motion/daily?device_id=&start=&end=
+```
+
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `device_id` | 否 | 床体设备 ID，传压力板或加速度板均可（后端按 `bed_group` 归组）；缺省统计全部床 |
+| `start` | 否 | 起始时间 ISO 8601 |
+| `end` | 否 | 结束时间 ISO 8601 |
+
+**口径**：一次体动 = 一个 `MOTION_SEGMENT` 片段（相邻 MOVING 帧间隔 ≤5 秒合并为一次），**不是**原始 MOVING 上报条数。按片段**开始时间**归属本地自然日，跨零点的片段算在开始那天。
+
+**响应 `data`**：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `total` | number | 区间内体动总次数 |
+| `items` | array | 按日期升序，只包含有体动的日期 |
+| `items[].date` | string | 本地自然日 `YYYY-MM-DD` |
+| `items[].count` | number | 当天体动次数 |
+
+**示例**：
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "total": 4,
+    "items": [
+      { "date": "2026-12-14", "count": 4 }
+    ]
+  }
+}
+```
+
+> 与 `/bed/events` 的区别：`/bed/events` 返回原始 MOVING 记录（一次体动可能对应几十条），适合做实时流水；统计“几次”必须用本接口。某天没有体动时该日期不会出现在 `items` 里，前端补 0 展示。
+
+---
+
 ## 4. 错误响应参考
 
 ```json
@@ -986,4 +1028,6 @@ export default {
 | v0.11 | 2026-12-08 | `/bed/report` 缓存判定收紧：`partial` 结果不缓存、降级为规则文案时缓存 10 分钟后自动重试、显式传入不同 `env_device_id` 会重算；模型调用改为单模型 15 秒超时、整链 28 秒预算 |
 | v0.12 | 2026-12-14 | 新增 `/devices/{device_id}/quality`（完整率、丢帧、补传、时钟偏移）与 `/tips`（实时提示，仅文案映射不做阈值判定） |
 | v0.13 | 2026-12-14 | 新增 `/bed/analysis`（归因分析：基线、相关性、问题清单，不调用大模型）；`/tips` 的文案不再拼接设备 ID |
+| v0.14 | 2026-12-14 | 新增 `/bed/motion/daily`（按自然日统计体动**次数**：一次体动 = 一个 MOVING 片段，按片段开始时间归属日期） |
+| v0.15 | 2026-12-14 | 移除 CO₂：`/env/comfort` 的 `items` 由四项改为三项（温度、湿度、光照），不再返回 `co2` 占位项 |
 | v0.11 | 2026-12-01 | 新增 `/bed/report` 夜间环境报告：评分、一句话结论、概述、问题清单（`P-01`–`P-06`）与证据链（`E-xx`）；指标与评分由后端计算，措辞可由 GLM 生成，模型输出不合规时自动降级为 `generated_by=rules`；结果按设备与日期缓存 |

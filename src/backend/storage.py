@@ -984,6 +984,40 @@ def _group_where(group: str, kind: str, start: str | None, end: str | None):
     return " AND ".join(where), params
 
 
+def motion_daily_counts(
+    device_id: str | None, start: str | None, end: str | None
+) -> list[dict]:
+    """按本地自然日统计体动次数：一次体动 = 一个 ``MOTION_SEGMENT`` 片段。
+
+    按片段**开始时间**归属日期，跨零点的片段算在开始那天。
+    """
+    init_db()
+    where = ["kind = ?"]
+    params: list = ["MOTION_SEGMENT"]
+    if device_id:
+        group = bed_group(device_id)
+        where.append("(device_id = ? OR device_id LIKE ?)")
+        params.extend([group, f"{group}-%"])
+    if start:
+        where.append("datetime(start_time) >= datetime(?)")
+        params.append(start)
+    if end:
+        where.append("datetime(start_time) <= datetime(?)")
+        params.append(end)
+    with _connection() as conn:
+        rows = conn.execute(
+            f"SELECT start_time FROM bed_event WHERE {' AND '.join(where)}", params
+        ).fetchall()
+    counts: dict[str, int] = {}
+    for (raw,) in rows:
+        moment = _parse_dt(raw)
+        if moment is None:
+            continue
+        key = moment.astimezone().strftime("%Y-%m-%d")
+        counts[key] = counts.get(key, 0) + 1
+    return [{"date": key, "count": value} for key, value in sorted(counts.items())]
+
+
 def query_derived_events(
     device_id: str | None,
     kind: str,

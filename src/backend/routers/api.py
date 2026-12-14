@@ -276,15 +276,10 @@ def _judge_light(value, invalid: bool = False) -> dict:
     return _comfort_item("light", "光照", value, "lux", "warn", "偏亮", ideal)
 
 
-def _co2_item() -> dict:
-    # MH-Z19C 未接入，按 BF-09 要求显示“未启用”，不显示 0
-    return _comfort_item("co2", "CO₂", None, "ppm", "unknown", "未启用", "≤1000 ppm")
-
-
 def _comfort(record: Optional[dict]) -> dict:
     """BF-10 环境适宜度：逐项判定 + 一句结论，并区分数据异常与传感器故障。"""
     if record is None:
-        items = [_judge_temperature(None), _judge_humidity(None), _judge_light(None), _co2_item()]
+        items = [_judge_temperature(None), _judge_humidity(None), _judge_light(None)]
         return {
             "level": "unknown",
             "health": "unknown",
@@ -308,7 +303,6 @@ def _comfort(record: Optional[dict]) -> dict:
         _judge_temperature(values["temperature"], "temperature" in invalid),
         _judge_humidity(values["humidity"], "humidity" in invalid),
         _judge_light(values["light"], "light" in invalid),
-        _co2_item(),
     ]
     issues = [
         f"{item['label']} {item['value']:g} {item['unit']} {item['text']}（建议 {item['ideal']}）"
@@ -638,6 +632,20 @@ def bed_sessions(
             "items": [_pick(item, SESSION_FIELDS) for item in items],
         }
     )
+
+
+@router.get("/bed/motion/daily")
+def bed_motion_daily(
+    device_id: Optional[str] = Query(None, description="设备 ID，缺省统计全部床"),
+    start: Optional[str] = Query(None, description="起始时间 ISO 8601"),
+    end: Optional[str] = Query(None, description="结束时间 ISO 8601"),
+):
+    """按自然日统计体动次数：一次体动 = 一个连续的 MOVING 片段。"""
+    if device_id:
+        _ensure_device(device_id)
+    start, end = _normalized_range(start, end)
+    items = storage.motion_daily_counts(device_id, start, end)
+    return _ok({"total": sum(item["count"] for item in items), "items": items})
 
 
 @router.get("/bed/motion")
