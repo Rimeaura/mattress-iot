@@ -16,6 +16,7 @@ import re
 from datetime import date as Date
 from datetime import datetime, time, timedelta, timezone
 from statistics import mean
+from time import monotonic
 
 import httpx
 
@@ -44,6 +45,10 @@ LIGHT_DARK_MAX = 10.0
 BUCKET_SEC = 1800
 # 免费额度的模型白名单与并发限制因账号而异，主模型被限流时按顺序换用备用模型
 GLM_FALLBACKS = ("glm-4-flash", "glm-4.5-flash")
+# 免费模型排队严重，单模型超时不宜过长，否则一次报告就能拖过前端的请求超时
+LLM_TIMEOUT_SEC = 15.0
+# 所有模型都没有响应时的总时限，保证接口能赶在前端超时之前降级为规则文案
+LLM_TOTAL_BUDGET_SEC = 28.0
 
 # 模型不得出现的臆造指标（本项目没有这些传感器）
 BANNED_WORDS = (
@@ -694,13 +699,18 @@ def _call_llm(facts: dict) -> tuple[dict | None, str | None, str | None]:
         "response_format": {"type": "json_object"},
     }
     error_text = None
+    deadline = monotonic() + LLM_TOTAL_BUDGET_SEC
     for model in models:
+        remaining = deadline - monotonic()
+        if remaining <= 1:
+            error_text = f"备用模型均未在 {LLM_TOTAL_BUDGET_SEC:.0f} 秒内响应"
+            break
         try:
             response = httpx.post(
                 f"{base}/chat/completions",
                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                 json={"model": model, **payload},
-                timeout=40,
+                timeout=httpx.Timeout(min(LLM_TIMEOUT_SEC, remaining), connect=5.0),
             )
             response.raise_for_status()
             content = response.json()["choices"][0]["message"]["content"]
