@@ -10,6 +10,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.amqp import start_amqp_consumer
 from backend.derive import start_deriver
+from backend.pregen import start as start_report_pregen
 from backend.routers.api import router as api_router
 from backend.routers.iot import router as iot_router
 
@@ -29,6 +30,8 @@ async def lifespan(app: FastAPI):
     start_amqp_consumer()
     # 后台把原始床体读数加工成在床状态、体动片段和告警区间
     start_deriver()
+    # 每天固定时刻预生成夜间报告，白天请求直接命中缓存，不受模型限流影响
+    start_report_pregen()
     yield
 
 

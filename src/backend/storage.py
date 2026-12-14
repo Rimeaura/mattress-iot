@@ -550,6 +550,24 @@ def query_latest_bed(device_id: str | None = None, marker: str = "bed_state") ->
     return {column: value for column, value in zip(columns, row) if column != "id"}
 
 
+def query_latest_env(device_id: str | None = None) -> dict | None:
+    """环境表最新一帧；不指定设备时取全表最新，用于缺省设备解析。"""
+    init_db()
+    sql = "SELECT * FROM env_readings WHERE 1 = 1"
+    params: list = []
+    if device_id:
+        sql += " AND device_id = ?"
+        params.append(device_id)
+    sql += " ORDER BY COALESCE(event_time, received_at) DESC, id DESC LIMIT 1"
+    with _connection() as conn:
+        cursor = conn.execute(sql, params)
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        columns = [item[0] for item in cursor.description]
+    return {column: value for column, value in zip(columns, row) if column != "id"}
+
+
 # 环境节点异常通道用占位值上报（温度/湿度 -999.0，光照 -1），
 # 历史曲线与统计必须剔除，否则会把曲线拉偏。
 _ENV_SENTINEL_SQL = {
@@ -588,6 +606,97 @@ def query_history(
     with _connection() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [{"time": ts, "value": value} for ts, value in rows]
+
+
+# 各读数表的标称上报周期：用于估算完整率与判定丢帧
+_READING_PERIOD_SEC = {"bed_monitor_readings": 2.0, "env_readings": 30.0}
+# 后端接收时间比设备事件时间晚超过该秒数，视为积压后补传
+LATE_THRESHOLD_SEC = 30.0
+
+
+def _epoch_seconds(value) -> float | None:
+    """把库内的 ISO 8601 时间转成 epoch 秒，无法解析时返回 None。"""
+    if not value:
+        return None
+    text = str(value).strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def query_quality(device_id: str, start: str, end: str) -> dict | None:
+    """统计设备在时间窗内的上报质量。
+
+    - 完整率：实际帧数 ÷ (窗口秒数 ÷ 标称周期)，上限 1.0
+    - 丢帧：相邻两帧间隔超过 2 个标称周期
+    - 补传：后端接收时间比设备事件时间晚 30 秒以上
+    - 时钟偏移：接收时间与事件时间差值的中位数（含传输延迟，正常应接近 0；
+      设备未上报 event_time 时该值无意义，看 missing_event_time）
+
+    设备不在任何宽表中时返回 None，由接口层转成 404。
+    """
+    init_db()
+    ts_expr = "COALESCE(event_time, received_at)"
+    start_sec = _epoch_seconds(start)
+    end_sec = _epoch_seconds(end)
+
+    for table, source in (("bed_monitor_readings", "bed"), ("env_readings", "env")):
+        with _connection() as conn:
+            exists = conn.execute(
+                f"SELECT 1 FROM {table} WHERE device_id = ? LIMIT 1", (device_id,)
+            ).fetchone()
+            if not exists:
+                continue
+            rows = conn.execute(
+                f"SELECT event_time, received_at FROM {table} "
+                f"WHERE device_id = ? AND {ts_expr} >= ? AND {ts_expr} <= ? "
+                f"ORDER BY {ts_expr}, id",
+                (device_id, start, end),
+            ).fetchall()
+
+        period = _READING_PERIOD_SEC[table]
+        stamps: list[float] = []
+        offsets: list[float] = []
+        missing = 0
+        late = 0
+        for event_time, received_at in rows:
+            received = _epoch_seconds(received_at)
+            event = _epoch_seconds(event_time)
+            if event is None:
+                missing += 1
+                event = received
+            if event is None:
+                continue
+            stamps.append(event)
+            if received is not None:
+                delay = received - event
+                offsets.append(delay)
+                if delay > LATE_THRESHOLD_SEC:
+                    late += 1
+
+        elapsed = max(0.0, (end_sec or 0.0) - (start_sec or 0.0))
+        expected = int(elapsed / period) if period > 0 else 0
+        gaps = [b - a for a, b in zip(stamps, stamps[1:]) if b - a > period * 2]
+        offsets.sort()
+        return {
+            "source": source,
+            "period_sec": period,
+            "frames": len(rows),
+            "expected_frames": expected,
+            "completeness": round(min(1.0, len(rows) / expected), 3) if expected else None,
+            "gap_count": len(gaps),
+            "max_gap_sec": round(max(gaps), 1) if gaps else 0.0,
+            "late_frames": late,
+            "missing_event_time": missing,
+            "clock_offset_sec": round(offsets[len(offsets) // 2], 2) if offsets else None,
+        }
+    return None
 
 
 def query_bed_events(

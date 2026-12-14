@@ -99,6 +99,14 @@ ENV_CHANNEL_SENSOR = {
     "light": "BH1750（光照）",
 }
 
+# 方案 A：只把固件已上报的告警码翻译成文案，后端不重新判定阈值
+ALERT_TIPS = {
+    "SENSOR_FAULT": ("bad", "传感器故障", "固件报告压力板传感器异常，请检查接线与供电"),
+}
+
+# 质量统计要遍历窗口内的逐帧时间戳，限制上限避免大窗口把整表读进内存
+QUALITY_MAX_WINDOW_DAYS = 7
+
 
 def _ok(data) -> dict:
     return {"code": 0, "message": "ok", "data": data}
@@ -482,6 +490,33 @@ def history(
     )
 
 
+@router.get("/devices/{device_id}/quality")
+def device_quality(
+    device_id: str,
+    start: Optional[str] = Query(None, description="起始时间 ISO 8601，缺省 24 小时前"),
+    end: Optional[str] = Query(None, description="结束时间 ISO 8601，缺省当前"),
+):
+    """上报质量：完整率、丢帧、补传帧与时钟偏移。"""
+    _ensure_device(device_id)
+    start, end = _range_or_last_day(start, end)
+    span = _parse_ts(end) - _parse_ts(start)
+    if span > timedelta(days=QUALITY_MAX_WINDOW_DAYS):
+        raise HTTPException(
+            status_code=400,
+            detail=f"时间范围不能超过 {QUALITY_MAX_WINDOW_DAYS} 天",
+        )
+    stats = storage.query_quality(device_id, start, end)
+    if stats is None:
+        raise HTTPException(status_code=404, detail=f"设备 {device_id} 无读数")
+    return _ok(
+        {
+            "device_id": device_id,
+            "window": {"start": start, "end": end, "seconds": int(span.total_seconds())},
+            **stats,
+        }
+    )
+
+
 @router.get("/bed/state")
 def bed_state(device_id: Optional[str] = Query(None, description="设备 ID，缺省取最近上报")):
     """床位状态。
@@ -740,6 +775,98 @@ def env_comfort(device_id: str = Query(..., description="环境设备 ID")):
         }
     )
     return _ok(result)
+
+
+@router.get("/tips")
+def realtime_tips(
+    device_id: Optional[str] = Query(None, description="床体设备 ID，缺省取最近上报"),
+    env_device_id: Optional[str] = Query(None, description="环境设备 ID，缺省取最近上报"),
+):
+    """实时提示：把设备与环境已上报的状态翻译成可读建议。
+
+    只做文案映射，不在后端重新判定阈值——来源分别是固件的 alert_type /
+    sensor_status、环境节点的 env_status，以及 /env/comfort 的同款判定结果。
+    """
+    tips: list[dict] = []
+    seen: set[str] = set()
+
+    def add(level: str, code: str, title: str, detail: str, source: str) -> None:
+        if code in seen:
+            return
+        seen.add(code)
+        tips.append(
+            {"level": level, "code": code, "title": title, "detail": detail, "source": source}
+        )
+
+    bed = (
+        storage.query_latest(device_id, "bed_monitor_readings")
+        if device_id
+        else storage.query_latest_bed(None, "bed_state")
+    )
+    env = (
+        storage.query_latest(env_device_id, "env_readings")
+        if env_device_id
+        else storage.query_latest_env()
+    )
+
+    if bed is not None:
+        last = bed.get("event_time") or bed.get("received_at")
+        if not _is_online(last):
+            add(
+                "warn",
+                "BED_OFFLINE",
+                "床体设备离线",
+                f"已超过 {ONLINE_TIMEOUT_SECONDS} 秒没有上报，实时值不可信",
+                "device",
+            )
+        alert = (bed.get("alert_type") or "").strip().upper()
+        if alert and alert != "NONE":
+            level, title, detail = ALERT_TIPS.get(
+                alert, ("warn", f"设备告警：{alert}", "固件上报了告警，请检查床体设备")
+            )
+            add(level, alert, title, detail, "firmware")
+        sensor = (bed.get("sensor_status") or "").strip().upper()
+        if sensor and sensor != "OK":
+            add(
+                "warn",
+                "SENSOR_FAULT",
+                "传感器故障",
+                f"压力板 sensor_status = {sensor}，请检查传感器连接",
+                "firmware",
+            )
+
+    if env is not None:
+        last = env.get("event_time") or env.get("received_at")
+        if not _is_online(last):
+            add(
+                "warn",
+                "ENV_OFFLINE",
+                "环境节点离线",
+                f"已超过 {ONLINE_TIMEOUT_SECONDS} 秒没有上报，请检查网关与环境节点供电",
+                "device",
+            )
+        status = env.get("env_status")
+        health = ENV_STATUS_HEALTH.get(status, "unknown")
+        status_text = ENV_STATUS_TEXT.get(status, "未提供")
+        if health == "sensor_fault":
+            add("bad", "ENV_SENSOR_FAULT", "环境传感器故障", f"{status_text}，本帧环境数据不可信", "env")
+        elif health == "env_abnormal":
+            add("warn", "ENV_ABNORMAL", "环境数据异常", f"{status_text}，请检查环境节点", "env")
+        assessment = _comfort(env)
+        if assessment["level"] in ("warn", "bad"):
+            add(assessment["level"], "COMFORT", "环境建议", assessment["summary"], "env")
+
+    if bed is None and env is None:
+        add("unknown", "NO_DATA", "暂无数据", "还没有收到任何设备上报", "system")
+    elif not tips:
+        add("good", "OK", "当前无异常", "床体与环境均在正常上报", "system")
+
+    return _ok(
+        {
+            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "tips": tips,
+        }
+    )
 
 
 @router.get("/bed/overview")
@@ -1004,6 +1131,31 @@ def bed_motion_recent(
             "buckets": buckets,
         }
     )
+
+
+@router.get("/bed/analysis")
+def bed_analysis(
+    device_id: str = Query(..., description="床体设备 ID，传压力板或加速度板均可"),
+    date: Optional[str] = Query(None, description="报告日期 YYYY-MM-DD（醒来那天），缺省为今天"),
+    env_device_id: Optional[str] = Query(None, description="环境设备 ID，缺省自动选择最近上报的一台"),
+):
+    """跨夜基线、相关性与归因条目：只统计，不调用大模型。"""
+    _ensure_device(device_id)
+    if date:
+        try:
+            report_date = Date.fromisoformat(date)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="date 需为 YYYY-MM-DD")
+    else:
+        report_date = datetime.now().astimezone().date()
+    if report_date > datetime.now().astimezone().date() + timedelta(days=1):
+        raise HTTPException(status_code=400, detail="date 不能晚于明天")
+
+    try:
+        data = report.build_analysis(device_id, report_date, env_device_id)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    return _ok(data)
 
 
 @router.get("/bed/report")

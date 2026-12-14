@@ -678,6 +678,22 @@ def _text_ok(text, allowed: set[float]) -> bool:
     return True
 
 
+def _model_chain() -> list[str]:
+    """主模型 + 备用模型的调用顺序。
+
+    ``GLM_MODEL`` 排最前；``GLM_FALLBACK_MODELS`` 用英文逗号分隔，自动去重。
+    付费模型建议放在免费模型之后，这样只有免费模型不可用时才会产生费用。
+    """
+    primary = (os.getenv("GLM_MODEL") or "glm-4-flash").strip() or "glm-4-flash"
+    raw = os.getenv("GLM_FALLBACK_MODELS", ",".join(GLM_FALLBACKS))
+    chain: list[str] = []
+    for item in [primary, *raw.split(",")]:
+        name = item.strip()
+        if name and name not in chain:
+            chain.append(name)
+    return chain
+
+
 def _call_llm(facts: dict) -> tuple[dict | None, str | None, str | None]:
     """返回 ``(模型输出, 错误, 实际模型名)``。
 
@@ -688,8 +704,7 @@ def _call_llm(facts: dict) -> tuple[dict | None, str | None, str | None]:
     if not key:
         return None, NO_KEY_ERROR, None
     base = os.getenv("GLM_BASE_URL", "https://open.bigmodel.cn/api/paas/v4").rstrip("/")
-    primary = os.getenv("GLM_MODEL", "glm-4.7-flash")
-    models = [primary] + [item for item in GLM_FALLBACKS if item != primary]
+    models = _model_chain()
     payload = {
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -812,6 +827,53 @@ def build_report(device_id: str, report_date: Date, env_device_id: str | None = 
         "model": model,
         "ai_error": ai_error,
     })
+    return payload
+
+
+def build_analysis(device_id: str, report_date: Date, env_device_id: str | None = None,
+                   now: datetime | None = None) -> dict:
+    """只做统计与归因，不调用大模型。
+
+    趋势页需要跨夜基线、相关性与问题清单，但不希望为了看一张卡片去消耗模型额度，
+    因此复用与夜间报告完全相同的事实计算，仅跳过文案生成。
+    """
+    now = now or datetime.now(timezone.utc)
+    facts = _collect_facts(device_id, report_date, env_device_id, now)
+    score, _ = _score(facts)
+    issues, _ = _issues(facts, score)
+
+    payload = {
+        "report_date": report_date.isoformat(),
+        "night_index": facts["nights"],
+        "window": facts["window"],
+        "partial": facts["partial"],
+        "device_id": device_id,
+        "bed_group": facts["group"],
+        "env_device_id": facts["env_device"],
+        "data_quality": {
+            "coverage": round(facts["coverage_overall"], 2),
+            "sensors": facts["coverage"],
+            "level": (
+                "insufficient" if facts["coverage_overall"] < MIN_COVERAGE
+                else "low" if facts["coverage_overall"] < 0.8 else "ok"
+            ),
+        },
+        "score": score,
+        "metrics": facts["metrics"],
+        "baseline": facts["baseline"],
+        "compare": facts["compare"],
+        "correlation": {
+            "temperature_motion": facts["bucket"]["temperature_motion"],
+            "light_motion": facts["bucket"]["light_motion"],
+        },
+        "issues": issues,
+    }
+    if facts["hot_points"]:
+        tz = _local_tz()
+        payload["hot_window"] = {
+            "start": min(facts["hot_points"]).astimezone(tz).strftime("%H:%M"),
+            "end": max(facts["hot_points"]).astimezone(tz).strftime("%H:%M"),
+        }
     return payload
 
 

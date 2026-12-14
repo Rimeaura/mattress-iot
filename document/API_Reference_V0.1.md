@@ -51,8 +51,11 @@
 | GET | `/api/v1/bed/daily` | 按自然日汇总 |
 | GET | `/api/v1/bed/report` | 夜间报告：评分、结论、问题清单与证据 |
 | GET | `/api/v1/bed/events` | 原始体动上报记录 |
+| GET | `/api/v1/devices/{device_id}/quality` | 上报质量：完整率、丢帧、补传、时钟偏移 |
+| GET | `/api/v1/tips` | 实时提示（由已上报状态映射，不做阈值判定） |
+| GET | `/api/v1/bed/analysis` | 归因分析：跨夜基线、相关性、问题清单（不调用大模型） |
 
-> 规则配置（`/rules`）与控制记录（`/control-records`）接口已从后端移除，当前不可用。
+> 规则配置（`/rules`）与控制记录（`/control-records`）接口已从后端移除。需要「实时建议」时使用 `/tips`：它只把固件告警、传感器状态与环境状态码翻译成文案，不含阈值判定与控制记录。
 
 ### 时间参数约定
 
@@ -779,6 +782,148 @@ GET /api/v1/bed/report?device_id=6af2f0d1cbb0cf6bb9962729_bed-pressure
 
 ---
 
+### 3.16 上报质量统计
+
+```
+GET /api/v1/devices/{device_id}/quality?start=&end=
+```
+
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `device_id` | 是 | 路径参数，任意上报过数据的设备 |
+| `start` / `end` | 否 | ISO 8601；缺省最近 24 小时；**窗口上限 7 天**，超出返回 400 |
+
+**响应 `data`**：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `window` | object | 实际统计窗口 `{start, end, seconds}`，时间为 UTC |
+| `source` | string | `bed`（床体两表）或 `env`（环境表） |
+| `period_sec` | number | 标称上报周期：床体 2 秒，环境 30 秒 |
+| `frames` | number | 窗口内实际帧数 |
+| `expected_frames` | number | 理论帧数 = 窗口秒数 ÷ 标称周期 |
+| `completeness` | number \| null | 实际 ÷ 理论，上限 1.0；窗口为 0 时返回 `null` |
+| `gap_count` | number | 相邻两帧间隔超过 2 个标称周期的次数 |
+| `max_gap_sec` | number | 最长相邻间隔（秒） |
+| `late_frames` | number | 后端接收时间比设备事件时间晚 30 秒以上的帧数（补传） |
+| `missing_event_time` | number | 未携带 `event_time`、只能用接收时间兜底的帧数 |
+| `clock_offset_sec` | number \| null | 接收时间与事件时间差值的中位数（秒）；正常接近 0，负数表示设备时钟偏快 |
+
+**示例**：
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "device_id": "6af2f0d1cbb0cf6bb9962729_bed-pressure",
+    "window": { "start": "2026-11-30T16:00:00.000+00:00", "end": "2026-12-01T16:00:00.000+00:00", "seconds": 86400 },
+    "source": "bed",
+    "period_sec": 2.0,
+    "frames": 3826,
+    "expected_frames": 43200,
+    "completeness": 0.089,
+    "gap_count": 3,
+    "max_gap_sec": 10207.0,
+    "late_frames": 0,
+    "missing_event_time": 0,
+    "clock_offset_sec": -0.66
+  }
+}
+```
+
+> 口径提示：`completeness` 是「窗口覆盖率」，不是「通信成功率」。设备中途才开机也会偏低，判断链路质量应结合 `gap_count` 与 `max_gap_sec`。
+
+---
+
+### 3.17 实时提示
+
+```
+GET /api/v1/tips?device_id=&env_device_id=
+```
+
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `device_id` | 否 | 床体设备 ID，缺省取最近上报的床体设备 |
+| `env_device_id` | 否 | 环境设备 ID，缺省取最近上报的环境设备 |
+
+**响应 `data`**：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `generated_at` | string | 生成时间（UTC） |
+| `tips` | array | 提示列表，按严重程度从高到低，至少一条 |
+| `tips[].level` | string | `good` / `warn` / `bad` / `unknown` |
+| `tips[].code` | string | 提示码：`BED_OFFLINE`、`ENV_OFFLINE`、`SENSOR_FAULT`、`ENV_SENSOR_FAULT`、`ENV_ABNORMAL`、`COMFORT`、`OK`、`NO_DATA`，或固件告警原值 |
+| `tips[].title` | string | 标题，可直接作为列表项主文案 |
+| `tips[].detail` | string | 说明，包含设备 ID、状态码或具体建议 |
+| `tips[].source` | string | `device` / `firmware` / `env` / `system` |
+
+**示例**：
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "generated_at": "2026-12-14T10:44:55+00:00",
+    "tips": [
+      {
+        "level": "warn",
+        "code": "BED_OFFLINE",
+        "title": "床体设备离线",
+        "detail": "已超过 60 秒没有上报，实时值不可信",
+        "source": "device"
+      },
+      {
+        "level": "bad",
+        "code": "COMFORT",
+        "title": "环境建议",
+        "detail": "现在不建议就睡：室温 28.6 ℃ 偏热（建议 18–26 ℃）",
+        "source": "env"
+      }
+    ]
+  }
+}
+```
+
+> 该接口 **不做阈值判定**：所有内容都来自固件已上报的 `alert_type` / `sensor_status`、环境节点的 `env_status`，以及 `/env/comfort` 的同款判定结果。因此不会出现「后端认为温度过高」这类新增判定，提示范围受设备上报内容限制。
+
+---
+
+### 3.18 归因分析
+
+```
+GET /api/v1/bed/analysis?device_id=&date=&env_device_id=
+```
+
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `device_id` | 是 | 床体设备 ID，传压力板或加速度板均可 |
+| `date` | 否 | `YYYY-MM-DD`（醒来那天），缺省今天；不能晚于明天 |
+| `env_device_id` | 否 | 环境设备 ID，缺省自动选择最近上报的一台 |
+
+**与 `/bed/report` 的关系**：字段同源（同一套事实计算），但**不调用大模型**——没有 `headline`、`narrative`、`generated_by`。因此响应为毫秒级，适合趋势页反复加载，也不会消耗模型额度。
+
+**响应 `data`**：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `report_date` / `night_index` / `window` / `partial` | — | 与夜间报告一致 |
+| `score` | number \| null | 覆盖率不足 50% 时为 `null` |
+| `metrics` | object | 与 `/bed/report` 的 `metrics` 相同（`in_bed_text`、`out_of_bed_count` 等） |
+| `baseline` | object | 前 7 晚基线 `{nights, in_bed_sec, out_of_bed_count, motion_per_hour}`；`nights=0` 表示还没有可比夜晚 |
+| `compare` | object | 与基线的差值：`in_bed_sec_delta`、`out_of_bed_count_delta`、`motion_ratio` |
+| `correlation.temperature_motion` | number \| null | 30 分钟分桶的温度 × 体动皮尔逊系数 |
+| `correlation.light_motion` | number \| null | 30 分钟分桶的光照 × 体动皮尔逊系数 |
+| `issues` | array | 问题清单，字段与 `/bed/report` 的 `issues` 完全一致 |
+| `data_quality` | object | `{coverage, sensors, level}` |
+| `hot_window` | object | 可选，高温时段，本地时钟 `HH:MM`（非 ISO） |
+
+> 相关系数为 `null` 表示**样本不足**（覆盖率低或分桶内点太少），前端应展示「样本不足」，不要当成 0 或「无相关性」。
+
+---
+
 ## 4. 错误响应参考
 
 ```json
@@ -838,4 +983,7 @@ export default {
 | v0.8 | 2026-12-01 | `online` 改为按床态来源（压力板）判定，新增 `pressure_online` / `accel_online`；`current_session` 与 `bed` 新增 `stale`；静默设备的进行中区间由后台自动收口，不再出现无限增长的时长 |
 | v0.9 | 2026-12-01 | 环境节点占位值处理：历史曲线剔除 `-999.0` / `-1`；`/env/comfort` 按 `env_status` 区分「环境数据异常（2/3）」与「传感器故障（1/4）」，新增 `health`、`status_text`、`affected_sensors`、`unavailable`，通道状态新增 `invalid`；`latest` 新增 `env_health` / `env_status_text` |
 | v0.10 | 2026-12-01 | `env_readings` 增加 `fan_status` 列（旧库自动迁移，历史行为 `NULL`）；`latest`、`/env/comfort`、`bed/overview` 的 `env` 均返回 `fan_status`，未知属性的警告随之消除 |
+| v0.11 | 2026-12-08 | `/bed/report` 缓存判定收紧：`partial` 结果不缓存、降级为规则文案时缓存 10 分钟后自动重试、显式传入不同 `env_device_id` 会重算；模型调用改为单模型 15 秒超时、整链 28 秒预算 |
+| v0.12 | 2026-12-14 | 新增 `/devices/{device_id}/quality`（完整率、丢帧、补传、时钟偏移）与 `/tips`（实时提示，仅文案映射不做阈值判定） |
+| v0.13 | 2026-12-14 | 新增 `/bed/analysis`（归因分析：基线、相关性、问题清单，不调用大模型）；`/tips` 的文案不再拼接设备 ID |
 | v0.11 | 2026-12-01 | 新增 `/bed/report` 夜间环境报告：评分、一句话结论、概述、问题清单（`P-01`–`P-06`）与证据链（`E-xx`）；指标与评分由后端计算，措辞可由 GLM 生成，模型输出不合规时自动降级为 `generated_by=rules`；结果按设备与日期缓存 |
