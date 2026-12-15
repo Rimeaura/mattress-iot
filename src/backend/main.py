@@ -1,11 +1,13 @@
 import logging
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.amqp import start_amqp_consumer
@@ -49,6 +51,29 @@ app.add_middleware(
 
 app.include_router(iot_router)
 app.include_router(api_router)
+
+# 生产模式下由后端直接托管前端构建产物（frontend/dist），单端口即可访问。
+# 开发期 dist 不存在时不挂载，前端仍走 Vite 5173 代理。
+_frontend_dist = Path(
+    os.getenv(
+        "FRONTEND_DIST",
+        str(Path(__file__).resolve().parents[2] / "frontend" / "dist"),
+    )
+)
+if _frontend_dist.is_dir():
+    _assets_dir = _frontend_dist / "assets"
+    if _assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=_assets_dir), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_frontend(full_path: str):
+        """静态文件优先，其余路径回退 index.html（支持前端 history 路由刷新）。"""
+        if full_path.startswith(("api/", "iot/")):
+            raise HTTPException(status_code=404, detail="Not Found")
+        target = _frontend_dist / full_path
+        if full_path and target.is_file():
+            return FileResponse(target)
+        return FileResponse(_frontend_dist / "index.html")
 
 
 @app.exception_handler(StarletteHTTPException)
